@@ -49,4 +49,25 @@ func TestMigrateSmoke(t *testing.T) {
 		t.Fatalf("partial unique index missing: %v (%q)", err, idx)
 	}
 	t.Logf("index: %s", idx)
+
+	// The AutoMigrate fleet creates the domain FKs from the model associations
+	// without ON DELETE CASCADE; runConstraints must replace the non-cascading
+	// copies in place or every domain delete fails with SQLSTATE 23503
+	// (domain_signing_keys rows exist for every DKIM-enabled domain).
+	for _, con := range []string{
+		"fk_domain_signing_keys_domain",
+		"fk_dns_provider_credentials_domain",
+		"fk_dns_publication_states_domain",
+		"fk_inbound_emails_domain",
+	} {
+		var delType string
+		if err := db.Raw(`SELECT confdeltype FROM pg_constraint WHERE conname = ?`, con).
+			Scan(&delType).Error; err != nil {
+			t.Fatalf("%s: query: %v", con, err)
+		}
+		if delType != "c" {
+			t.Fatalf("%s: confdeltype = %q, want 'c' (ON DELETE CASCADE)", con, delType)
+		}
+		t.Logf("%s: cascade", con)
+	}
 }

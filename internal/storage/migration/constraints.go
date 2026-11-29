@@ -188,6 +188,39 @@ func runConstraints(db *gorm.DB) {
 		END IF;
 	END $$`)
 
+	// The AutoMigrate fleet creates fk_domain_signing_keys_domain,
+	// fk_dns_provider_credentials_domain, fk_dns_publication_states_domain and
+	// fk_inbound_emails_domain from the model associations without ON DELETE
+	// CASCADE — the IF NOT EXISTS block above then finds each name present and
+	// skips, so the cascading form never lands (the exact trap the
+	// fk_messages_replies / fk_messages_form repair at the top of this pass
+	// fixes). Every DKIM-enabled domain carries signing-key rows, so every
+	// domain delete failed with SQLSTATE 23503. Replace any non-cascading copy
+	// in place; deployments already cascading are untouched.
+	db.Exec(`DO $$ BEGIN
+		IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_domain_signing_keys_domain' AND confdeltype <> 'c') THEN
+			ALTER TABLE domain_signing_keys DROP CONSTRAINT fk_domain_signing_keys_domain;
+			ALTER TABLE domain_signing_keys ADD CONSTRAINT fk_domain_signing_keys_domain
+				FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE;
+		END IF;
+		IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_dns_provider_credentials_domain' AND confdeltype <> 'c') THEN
+			ALTER TABLE dns_provider_credentials DROP CONSTRAINT fk_dns_provider_credentials_domain;
+			ALTER TABLE dns_provider_credentials ADD CONSTRAINT fk_dns_provider_credentials_domain
+				FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE;
+		END IF;
+		IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_dns_publication_states_domain' AND confdeltype <> 'c') THEN
+			ALTER TABLE dns_publication_states DROP CONSTRAINT fk_dns_publication_states_domain;
+			ALTER TABLE dns_publication_states ADD CONSTRAINT fk_dns_publication_states_domain
+				FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE;
+		END IF;
+		IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_inbound_emails_domain' AND confdeltype <> 'c') THEN
+			ALTER TABLE inbound_emails DROP CONSTRAINT fk_inbound_emails_domain;
+			ALTER TABLE inbound_emails ADD CONSTRAINT fk_inbound_emails_domain
+				FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE;
+		END IF;
+	EXCEPTION WHEN others THEN NULL;
+	END $$`)
+
 	// 2FA recovery codes (R-10) belong to their user: deleting the account
 	// (retention, GDPR erasure) removes the codes too.
 	db.Exec(`DO $$ BEGIN
