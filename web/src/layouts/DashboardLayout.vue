@@ -1637,15 +1637,17 @@ function getIcon(name: string): string {
   font-variant-numeric: tabular-nums;
 }
 
-.footer-github {
-  display: flex;
+.footer-link {
+  /* Flex-center the GitHub mark with the label: an inline SVG otherwise sits
+     on the text baseline and rides above the 13px footer type. */
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   color: var(--text-muted);
   transition: color var(--transition);
 }
 
-.footer-github:hover {
+.footer-link:hover {
   color: var(--text-primary);
 }
 
