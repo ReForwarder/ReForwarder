@@ -19,6 +19,16 @@ const wsStore = useWorkspaceStore()
 const sidebarCollapsed = ref(localStorage.getItem('posta_sidebar_collapsed') === 'true')
 const mobileOpen = ref(false)
 const appInfo = ref<AppInfo | null>(null)
+// Short commit shown next to the version in the footer — suppressed when the
+// version string already carries it (untagged builds describe as the commit
+// itself, e.g. "1f24ace") or when the backend has no real commit at all.
+const commitSuffix = computed(() => {
+  const id = appInfo.value?.commit_id ?? ''
+  if (!id || id === 'unknown') return ''
+  const short = id.slice(0, 7)
+  if ((appInfo.value?.version ?? '').includes(short)) return ''
+  return short
+})
 const userMenuOpen = ref(false)
 const wsSwitcherOpen = ref(false)
 const themeModes = ['light', 'dark', 'system'] as const
@@ -761,10 +771,8 @@ function getIcon(name: string): string {
             &copy; {{ new Date().getFullYear() }}
             <a href="https://builtbyidk.dev" target="_blank" rel="noopener noreferrer">built by idk dev</a>
           </span>
-          <span v-if="appInfo" class="footer-version"
-            :title="appInfo.commit_id && appInfo.commit_id !== 'unknown' ? `Commit: ${appInfo.commit_id}` : ''">
-            v{{ appInfo.version }}<template v-if="appInfo.commit_id && appInfo.commit_id !== 'unknown'">
-              ({{ appInfo.commit_id.slice(0, 7) }})</template>
+          <span v-if="appInfo" class="footer-version" :title="commitSuffix ? `Commit: ${appInfo.commit_id}` : ''">
+            v{{ appInfo.version }}<template v-if="commitSuffix"> ({{ commitSuffix }})</template>
           </span>
         </div>
         <div class="footer-right">

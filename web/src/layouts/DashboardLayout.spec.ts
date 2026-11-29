@@ -188,6 +188,23 @@ describe('DashboardLayout footer', () => {
     expect(version.attributes('title')).toBe('')
   })
 
+  it('does not duplicate the commit when the version already carries it (untagged describe)', async () => {
+    // git describe without tags yields the commit itself as the version; the
+    // footer must then show "v1f24ace" once, not "v1f24ace (1f24ace)".
+    infoGet.mockResolvedValue({
+      data: { success: true, data: { name: 'Posta', version: '1f24ace', commit_id: '1f24ace', openapi_docs: true, features: {} } },
+    })
+    const wrapper = mount(DashboardLayout, {
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, RouterView: true } },
+    })
+    await flushPromises()
+
+    const version = wrapper.find('.footer-version')
+    expect(version.text()).toContain('v1f24ace')
+    expect(version.text()).not.toContain('(')
+    expect(version.attributes('title')).toBe('')
+  })
+
   it('hides the commit segment when /info carries no commit_id at all', async () => {
     infoGet.mockResolvedValue({
       data: { success: true, data: { name: 'Posta', version: 'v1.2.3', commit_id: '', openapi_docs: true, features: {} } },

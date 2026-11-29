@@ -120,6 +120,29 @@ func TestIsNewerRejectsOlderAndEqual(t *testing.T) {
 	}
 }
 
+// The release check must poll THIS project's releases, not any other
+// repository's: a wrong path would silently notify about releases that have
+// nothing to do with this build. fetch() never touches the DB, so this runs
+// without one.
+func TestFetchHitsThisProjectsReleasesPath(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]Release{rel("v0.13.0", false, false)})
+	}))
+	defer srv.Close()
+
+	s := NewService(nil, "v0.12.0", true)
+	s.setBaseURL(srv.URL)
+	if _, _, _, err := s.fetch(context.Background(), ""); err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if gotPath != "/repos/ReForwarder/ReForwarder/releases" {
+		t.Fatalf("fetch hit %q, want /repos/ReForwarder/ReForwarder/releases", gotPath)
+	}
+}
+
 // ─── Check against a stub GitHub (requires a database) ───
 
 func testDB(t *testing.T) *gorm.DB {

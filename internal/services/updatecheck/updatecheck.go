@@ -17,8 +17,8 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package updatecheck asks GitHub, once a day, whether a newer Posta release
-// exists and caches the answer for the dashboard to read.
+// Package updatecheck asks GitHub, once a day, whether a newer release of this
+// project exists and caches the answer for the dashboard to read.
 //
 // It notifies; it never upgrades. Replacing a running mail server's binary is a
 // decision for a human with a shell, not a cron tick.
@@ -44,7 +44,7 @@ const (
 	// project whose releases are all prereleases gets a 404 from it — the check
 	// would silently never fire.
 	githubAPI    = "https://api.github.com"
-	releasesPath = "/repos/goposta/posta/releases"
+	releasesPath = "/repos/ReForwarder/ReForwarder/releases"
 
 	// httpTimeout bounds the whole exchange. A hung GitHub must never wedge cron.
 	httpTimeout = 15 * time.Second
@@ -90,8 +90,8 @@ func (s *Service) setBaseURL(base string) {
 // version does not compare meaningfully against any release.
 func (s *Service) Enabled() bool { return s.enabled && normalize(s.version) != "" }
 
-// normalize turns a baked version into a semver string x/mod accepts. Posta
-// stamps the tag as-is (e.g. "v0.12.0"), but accept a bare "0.12.0" too so a
+// normalize turns a baked version into a semver string x/mod accepts. Builds
+// stamp the tag as-is (e.g. "v0.12.0"), but accept a bare "0.12.0" too so a
 // differently-built image still compares. Returns "" when the value is not a
 // version at all — "dev", "unknown", or a commit sha.
 func normalize(v string) string {
