@@ -82,20 +82,36 @@ async function dismissUpdate() {
   }
 }
 
-onMounted(async () => {
-  document.addEventListener('click', closeUserMenu)
+// Deployed build identity for the footer (/info). Fetched at mount and
+// refreshed periodically: a push deploys a new build while tabs stay open,
+// and the footer must track what is actually deployed.
+const APP_INFO_REFRESH_MS = 60_000
+let appInfoTimer: ReturnType<typeof setInterval> | undefined
+
+async function refreshAppInfo() {
   try {
     const res = await infoApi.get()
     appInfo.value = res.data.data
   } catch {
     // Version display is non-critical
   }
+}
+
+onMounted(async () => {
+  document.addEventListener('click', closeUserMenu)
+  await refreshAppInfo()
 
   loadUpdate()
   wsStore.fetchWorkspaces()
+
+  appInfoTimer = setInterval(() => {
+    if (document.visibilityState === 'hidden') return
+    void refreshAppInfo()
+  }, APP_INFO_REFRESH_MS)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('click', closeUserMenu)
+  if (appInfoTimer) clearInterval(appInfoTimer)
 })
 
 const user = computed(() => auth.user)

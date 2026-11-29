@@ -205,6 +205,25 @@ describe('DashboardLayout footer', () => {
     expect(version.attributes('title')).toBe('')
   })
 
+  it('refreshes the deployed build identity periodically so open tabs track deploys', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = await mountLayout({ messages_enabled: true, inbound_enabled: true, relay_enabled: true, metrics_enabled: true })
+      expect(infoGet).toHaveBeenCalledTimes(1)
+
+      infoGet.mockResolvedValue({
+        data: { success: true, data: { name: 'Posta', version: '0.1.2', commit_id: '2bb547c', openapi_docs: true, features: {} } },
+      })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flushPromises()
+
+      expect(infoGet).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('.footer-version').text()).toContain('(2bb547c)')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('hides the commit segment when /info carries no commit_id at all', async () => {
     infoGet.mockResolvedValue({
       data: { success: true, data: { name: 'Posta', version: 'v1.2.3', commit_id: '', openapi_docs: true, features: {} } },
