@@ -361,7 +361,7 @@ describe('SMTP credential edit flow', () => {
     await wrapper.findAll('button').find(b => b.text() === 'Update')!.trigger('click')
     await flushPromises()
 
-    expect(smtpRelayApi.update).toHaveBeenCalledWith(7, { name: 'Renamed App', username: 'renamed-user' })
+    expect(smtpRelayApi.update).toHaveBeenCalledWith(7, { name: 'Renamed App', username: 'renamed-user', hostname: '' })
     expect(notify.success).toHaveBeenCalledWith('SMTP credential updated')
     expect(wrapper.text()).not.toContain('Edit SMTP Credential')
   })
@@ -393,7 +393,135 @@ describe('SMTP credential edit flow', () => {
     await wrapper.findAll('button').find(b => b.text() === 'Update')!.trigger('click')
     await flushPromises()
 
-    expect(smtpRelayApi.update).toHaveBeenCalledWith(7, { name: 'Legacy App', username: 'legacy-app-a1b2' })
+    expect(smtpRelayApi.update).toHaveBeenCalledWith(7, { name: 'Legacy App', username: 'legacy-app-a1b2', hostname: '' })
     expect(notify.error).toHaveBeenCalledWith('username already taken')
+  })
+})
+
+describe('SMTP credential hostname override', () => {
+  const hostnameInput = (wrapper: ReturnType<typeof mount>) =>
+    wrapper.find('input[placeholder="Auto (server hostname for this connection type)"]')
+
+  it('includes hostname in the create payload when the field is filled', async () => {
+    const wrapper = await mountAndOpenCreate()
+
+    await wrapper.find('input[placeholder="e.g. Legacy App, Staging"]').setValue('Branded Sender')
+    await hostnameInput(wrapper).setValue('smtp.brand.test')
+    await createButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(smtpRelayApi.create).toHaveBeenCalledTimes(1)
+    expect(smtpRelayApi.create).toHaveBeenCalledWith({ name: 'Branded Sender', hostname: 'smtp.brand.test', domain_scope: 'multiple', connection_type: 'internal' })
+    expect(notify.success).toHaveBeenCalledWith('SMTP credential created')
+  })
+
+  it('omits the hostname key from the create payload when the field is left empty', async () => {
+    const wrapper = await mountAndOpenCreate()
+
+    await wrapper.find('input[placeholder="e.g. Legacy App, Staging"]').setValue('Default Host Sender')
+    await createButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(smtpRelayApi.create).toHaveBeenCalledTimes(1)
+    expect(smtpRelayApi.create).toHaveBeenCalledWith({ name: 'Default Host Sender', domain_scope: 'multiple', connection_type: 'internal' })
+  })
+
+  it('accepts single-label and mixed-case hostnames without an inline error', async () => {
+    const wrapper = await mountAndOpenCreate()
+
+    await wrapper.find('input[placeholder="e.g. Legacy App, Staging"]').setValue('Label Sender')
+    await hostnameInput(wrapper).setValue('reforwarder')
+    expect(wrapper.find('.form-error').exists()).toBe(false)
+    expect(createButton(wrapper).attributes('disabled')).toBeUndefined()
+
+    await hostnameInput(wrapper).setValue('SMTP.Brand.Test')
+    expect(wrapper.find('.form-error').exists()).toBe(false)
+  })
+
+  it('shows an inline error and blocks submit for an invalid hostname', async () => {
+    const wrapper = await mountAndOpenCreate()
+
+    await wrapper.find('input[placeholder="e.g. Legacy App, Staging"]').setValue('Bad Host Sender')
+    for (const bad of ['-leading-dash', 'trailing-dash-', 'a'.repeat(254), 'space inside']) {
+      await hostnameInput(wrapper).setValue(bad)
+      const errors = wrapper.findAll('.form-error')
+      expect(errors.length).toBeGreaterThan(0)
+      expect(errors.map(e => e.text()).join('\n')).toContain('Invalid hostname')
+      expect(createButton(wrapper).attributes('disabled')).toBeDefined()
+    }
+    await createButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(smtpRelayApi.create).not.toHaveBeenCalled()
+  })
+
+  it('prefills the edit hostname from the row and sends it when changed', async () => {
+    smtpRelayApi.list.mockResolvedValue(paginated([{ ...credRow, hostname: 'relay.custom.test' }]))
+    const wrapper = await mountPage()
+
+    await wrapper.findAll('button').find(b => b.text() === 'Edit')!.trigger('click')
+    const input = hostnameInput(wrapper)
+    expect((input.element as HTMLInputElement).value).toBe('relay.custom.test')
+
+    await input.setValue('relay.changed.test')
+    await wrapper.findAll('button').find(b => b.text() === 'Update')!.trigger('click')
+    await flushPromises()
+
+    expect(smtpRelayApi.update).toHaveBeenCalledWith(7, { name: 'Legacy App', username: 'legacy-app-a1b2', hostname: 'relay.changed.test' })
+    expect(notify.success).toHaveBeenCalledWith('SMTP credential updated')
+  })
+
+  it('sends hostname as an empty string when the edit field is emptied (reset to auto)', async () => {
+    smtpRelayApi.list.mockResolvedValue(paginated([{ ...credRow, hostname: 'relay.custom.test' }]))
+    const wrapper = await mountPage()
+
+    await wrapper.findAll('button').find(b => b.text() === 'Edit')!.trigger('click')
+    expect((hostnameInput(wrapper).element as HTMLInputElement).value).toBe('relay.custom.test')
+    await hostnameInput(wrapper).setValue('')
+    await wrapper.findAll('button').find(b => b.text() === 'Update')!.trigger('click')
+    await flushPromises()
+
+    expect(smtpRelayApi.update).toHaveBeenCalledTimes(1)
+    expect(smtpRelayApi.update).toHaveBeenCalledWith(7, { name: 'Legacy App', username: 'legacy-app-a1b2', hostname: '' })
+  })
+
+  it('treats a row without hostname as auto in the edit modal', async () => {
+    const wrapper = await mountPage()
+
+    await wrapper.findAll('button').find(b => b.text() === 'Edit')!.trigger('click')
+    expect((hostnameInput(wrapper).element as HTMLInputElement).value).toBe('')
+    await wrapper.findAll('button').find(b => b.text() === 'Update')!.trigger('click')
+    await flushPromises()
+
+    expect(smtpRelayApi.update).toHaveBeenCalledWith(7, { name: 'Legacy App', username: 'legacy-app-a1b2', hostname: '' })
+  })
+
+  it('rejects an invalid edited hostname inline without calling the API', async () => {
+    const wrapper = await mountPage()
+
+    await wrapper.findAll('button').find(b => b.text() === 'Edit')!.trigger('click')
+    await hostnameInput(wrapper).setValue('..dots..')
+    const errors = wrapper.findAll('.form-error')
+    expect(errors.map(e => e.text()).join('\n')).toContain('Invalid hostname')
+    expect(wrapper.findAll('button').find(b => b.text() === 'Update')!.attributes('disabled')).toBeDefined()
+    await wrapper.findAll('button').find(b => b.text() === 'Update')!.trigger('click')
+    await flushPromises()
+
+    expect(smtpRelayApi.update).not.toHaveBeenCalled()
+  })
+
+  it('resets the hostname when the create modal reopens after a prior fill', async () => {
+    const wrapper = await mountAndOpenCreate()
+
+    await hostnameInput(wrapper).setValue('smtp.was.here.test')
+    expect((hostnameInput(wrapper).element as HTMLInputElement).value).toBe('smtp.was.here.test')
+
+    await wrapper.findAll('button').find(b => b.text() === 'Cancel')!.trigger('click')
+    expect(wrapper.find('input[placeholder="Auto (server hostname for this connection type)"]').exists()).toBe(false)
+
+    await wrapper.findAll('button').find(b => b.text() === 'Create Credential')!.trigger('click')
+    await flushPromises()
+
+    expect((hostnameInput(wrapper).element as HTMLInputElement).value).toBe('')
   })
 })

@@ -308,6 +308,8 @@ export interface SMTPCredential {
   domain: string | null
   /** Fixed at creation: internal hostname vs public FQDN relay entry point. */
   connection_type: 'internal' | 'public'
+  /** Display-hostname override; empty = server-derived per connection type. */
+  hostname: string
   created_at: string
   last_used_at: string | null
 }
@@ -320,6 +322,8 @@ export interface SMTPCredentialCreateInput {
   domain?: string
   /** Default 'internal'; the server refuses 'public' with 400 when no public endpoint is configured. */
   connection_type?: 'internal' | 'public'
+  /** Optional display-hostname override; empty/omitted = server-derived per connection type. */
+  hostname?: string
 }
 
 export interface SMTPCredentialCreateResponse {

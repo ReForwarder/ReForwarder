@@ -20,6 +20,11 @@ const { confirm } = useConfirm()
 // letters, digits and . _ - separators, starting with a letter or digit.
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/
 
+// Hostname overrides mirror the backend rule: 1–253 chars of letters, digits
+// and . _ - separators, starting and ending with a letter or digit. Case
+// is tolerated on input (the server lowercases); single labels are valid.
+const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?$/i
+
 const credentials = ref<SMTPCredential[]>([])
 const loading = ref(true)
 const featureDisabled = ref(false)
@@ -33,6 +38,7 @@ const newConnectionType = ref<'internal' | 'public'>('internal')
 const newDomainScope = ref<'single' | 'multiple'>('multiple')
 const newDomainId = ref<string | null>(null)
 const newUsername = ref('')
+const newHostname = ref('')
 const domains = ref<Domain[]>([])
 const domainsLoading = ref(false)
 
@@ -43,6 +49,7 @@ const copied = ref(false)
 const showEditModal = ref(false)
 const editing = ref<SMTPCredential | null>(null)
 const editForm = ref({ name: '', username: '' })
+const editHostname = ref('')
 const saving = ref(false)
 
 const verifiedDomains = computed(() => domains.value.filter(d => d.ownership_verified))
@@ -51,6 +58,10 @@ const verifiedDomains = computed(() => domains.value.filter(d => d.ownership_ver
 const publicRelayAvailable = computed(() => !!appInfo.value?.features?.relay_public_available)
 const newUsernameInvalid = computed(() => newUsername.value.trim() !== '' && !USERNAME_RE.test(newUsername.value.trim()))
 const editUsernameInvalid = computed(() => editForm.value.username.trim() !== '' && !USERNAME_RE.test(editForm.value.username.trim()))
+// The hostname is sent as typed, so validation runs on the raw value: any
+// whitespace or stray character fails the backend-shaped regex.
+const newHostnameInvalid = computed(() => newHostname.value !== '' && !HOSTNAME_RE.test(newHostname.value))
+const editHostnameInvalid = computed(() => editHostname.value !== '' && !HOSTNAME_RE.test(editHostname.value))
 
 const { pageable, goToPage } = usePagination(async (page) => {
   loading.value = true
@@ -76,6 +87,7 @@ const { pageable, goToPage } = usePagination(async (page) => {
 async function openCreateModal() {
   showCreateModal.value = true
   newConnectionType.value = 'internal'
+  newHostname.value = ''
   domains.value = []
   domainsLoading.value = true
   try {
@@ -91,6 +103,7 @@ async function openCreateModal() {
 async function createCredential() {
   if (!newCredentialName.value.trim()) return
   if (newUsernameInvalid.value) return
+  if (newHostnameInvalid.value) return
   if (newDomainScope.value === 'single' && !newDomainId.value) return
   creating.value = true
   try {
@@ -104,11 +117,15 @@ async function createCredential() {
     payload.domain_scope = newDomainScope.value
     payload.connection_type = newConnectionType.value
     if (newDomainScope.value === 'single' && newDomainId.value) payload.domain = newDomainId.value
+    // Send the hostname only when non-empty — empty means auto, and
+    // smtpRelay.ts omits the key for empties (presence semantics).
+    if (newHostname.value) payload.hostname = newHostname.value
     const res = await smtpRelayApi.create(payload)
     createdCredential.value = res.data.data
     showCreateModal.value = false
     newCredentialName.value = ''
     newUsername.value = ''
+    newHostname.value = ''
     newCredentialIPs.value = ''
     newConnectionType.value = 'internal'
     newDomainScope.value = 'multiple'
@@ -126,6 +143,8 @@ async function createCredential() {
 function openEditModal(cred: SMTPCredential) {
   editing.value = cred
   editForm.value = { name: cred.name, username: cred.username }
+  // Older list payloads may not carry hostname at all — treat that as auto.
+  editHostname.value = cred.hostname ?? ''
   showEditModal.value = true
 }
 
@@ -133,11 +152,15 @@ async function updateCredential() {
   if (!editing.value) return
   if (!editForm.value.name.trim() || !editForm.value.username.trim()) return
   if (editUsernameInvalid.value) return
+  if (editHostnameInvalid.value) return
   saving.value = true
   try {
+    // The hostname key always goes out: empty string is the explicit
+    // reset-to-auto, a value overrides it (pointer semantics).
     await smtpRelayApi.update(editing.value.id, {
       name: editForm.value.name.trim(),
       username: editForm.value.username.trim(),
+      hostname: editHostname.value,
     })
     notify.success('SMTP credential updated')
     showEditModal.value = false
@@ -366,6 +389,20 @@ onMounted(() => {
             <small v-if="!publicRelayAvailable" class="cred-conn-unavailable">Public SMTP endpoint is not configured on this server.</small>
           </div>
           <div class="form-group">
+            <label class="form-label">Hostname <span style="font-weight: 400; color: var(--text-muted)">(optional)</span></label>
+            <input
+              v-model="newHostname"
+              class="form-input"
+              placeholder="Auto (server hostname for this connection type)"
+            />
+            <p v-if="newHostnameInvalid" class="form-error">
+              Invalid hostname — 1–253 chars: letters, digits, dots, dashes, underscores; must start and end with a letter or digit.
+            </p>
+            <p v-else class="form-hint">
+              Override the hostname shown in your connection settings. Leave empty to use the server hostname for the selected connection type.
+            </p>
+          </div>
+          <div class="form-group">
             <label class="form-label">How many domains do you need email users for?</label>
             <div class="cred-scope-toggle">
               <label class="cred-scope-option">
@@ -425,7 +462,7 @@ onMounted(() => {
           <button class="btn btn-secondary" @click="showCreateModal = false">Cancel</button>
           <button
             class="btn btn-primary"
-            :disabled="creating || !newCredentialName.trim() || (newDomainScope === 'single' && !newDomainId)"
+            :disabled="creating || !newCredentialName.trim() || newHostnameInvalid || (newDomainScope === 'single' && !newDomainId)"
             @click="createCredential"
           >
             {{ creating ? 'Creating...' : 'Create' }}
@@ -459,12 +496,26 @@ onMounted(() => {
               Invalid username — 3–64 chars: lowercase letters, digits, dots, dashes, underscores; must start with a letter or digit.
             </p>
           </div>
+          <div class="form-group">
+            <label class="form-label">Hostname <span style="font-weight: 400; color: var(--text-muted)">(optional)</span></label>
+            <input
+              v-model="editHostname"
+              class="form-input"
+              placeholder="Auto (server hostname for this connection type)"
+            />
+            <p v-if="editHostnameInvalid" class="form-error">
+              Invalid hostname — 1–253 chars: letters, digits, dots, dashes, underscores; must start and end with a letter or digit.
+            </p>
+            <p v-else class="form-hint">
+              Override the hostname shown in your connection settings. Leave empty to use the server hostname for the selected connection type.
+            </p>
+          </div>
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" @click="showEditModal = false">Cancel</button>
           <button
             class="btn btn-primary"
-            :disabled="saving || !editForm.name.trim() || !editForm.username.trim()"
+            :disabled="saving || !editForm.name.trim() || !editForm.username.trim() || editHostnameInvalid"
             @click="updateCredential"
           >
             {{ saving ? 'Updating...' : 'Update' }}

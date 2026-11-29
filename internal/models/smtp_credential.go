@@ -45,11 +45,19 @@ type SMTPCredential struct {
 	// carries no authentication weight — the same credential authenticates on
 	// either hostname. Existing rows backfill to "internal" (the pre-existing
 	// displayed-host behavior) via ADD COLUMN DEFAULT.
-	ConnectionType string     `json:"connection_type" gorm:"not null;default:internal"`
-	Domain         string     `json:"domain" gorm:""`
-	Revoked        bool       `json:"revoked" gorm:"default:false"`
-	CreatedAt      time.Time  `json:"created_at"`
-	LastUsedAt     *time.Time `json:"last_used_at"`
+	ConnectionType string `json:"connection_type" gorm:"not null;default:internal"`
+	// Hostname is the optional per-credential display-hostname override: when
+	// set, the dashboard shows it as the SMTP host for this credential (both
+	// connection types); empty keeps the server-derived host for the
+	// connection type (cfg.SMTPRelayHostname for internal,
+	// cfg.SMTPRelayPublicHostname for public). Display metadata only — it
+	// never gates authentication — and it is not unique per credential.
+	// Existing rows backfill to '' (server-derived) via ADD COLUMN DEFAULT.
+	Hostname   string     `json:"hostname" gorm:"not null;default:''"`
+	Domain     string     `json:"domain" gorm:""`
+	Revoked    bool       `json:"revoked" gorm:"default:false"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
 
 	User User `json:"-" gorm:"foreignKey:UserID"`
 }

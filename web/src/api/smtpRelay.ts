@@ -12,10 +12,18 @@ export const smtpRelayApi = {
     if (payload.domain_scope) body.domain_scope = payload.domain_scope
     if (payload.connection_type) body.connection_type = payload.connection_type
     if (payload.domain) body.domain = payload.domain
+    // Presence idiom like the other optionals: empty hostname means auto, so
+    // omitting it is equivalent to sending it empty.
+    if (payload.hostname) body.hostname = payload.hostname
     return api.post<ApiResponse<SMTPCredentialCreateResponse>>('/workspaces/current/smtp-credentials', body)
   },
-  update(id: number, payload: { name: string; username: string }) {
-    return api.put<ApiResponse<SMTPCredential>>(`/workspaces/current/smtp-credentials/${id}`, payload)
+  update(id: number, payload: { name: string; username: string; hostname?: string }) {
+    // Pointer semantics for hostname: the key is sent whenever the caller
+    // provides it, even as an empty string — empty = reset to auto. Omitted
+    // key = hostname unchanged.
+    const body: Record<string, any> = { name: payload.name, username: payload.username }
+    if (payload.hostname !== undefined) body.hostname = payload.hostname
+    return api.put<ApiResponse<SMTPCredential>>(`/workspaces/current/smtp-credentials/${id}`, body)
   },
   revoke(id: number) {
     return api.post(`/workspaces/current/smtp-credentials/${id}/revoke`)

@@ -21,6 +21,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -50,8 +51,9 @@ var smtpCredentialScope okapi.Middleware = func(c *okapi.Context) error {
 	return c.Next()
 }
 
-// newSMTPCredentialTestServer wires the credential-create route over a temp
-// SQLite database with the given relay display hostnames.
+// newSMTPCredentialTestServer wires the credential-create and credential-
+// update routes over a temp SQLite database with the given relay display
+// hostnames.
 func newSMTPCredentialTestServer(t *testing.T, relayHostname, publicHostname string) (*okapi.TestServer, *gorm.DB) {
 	t.Helper()
 	db, err := storage.ConnectSQLite(filepath.Join(t.TempDir(), "smtp_creds.db"))
@@ -76,6 +78,7 @@ func newSMTPCredentialTestServer(t *testing.T, relayHostname, publicHostname str
 	o := okapi.NewTestServer(t)
 	g := o.Group("/workspaces/current", smtpCredentialScope)
 	g.Post("/smtp/credentials", okapi.H(h.Create))
+	g.Put("/smtp/credentials/{id:int}", okapi.H(h.Update))
 	return o, db
 }
 
@@ -107,6 +110,43 @@ func smtpDecodeCreate(t *testing.T, rec *httptest.ResponseRecorder) smtpCreateRe
 		t.Fatalf("decode create response %s: %v", rec.Body.String(), err)
 	}
 	return res
+}
+
+func smtpUpdateRequest(t *testing.T, o *okapi.TestServer, id uint, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/workspaces/current/smtp/credentials/%d", id), strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	o.ServeHTTP(rec, req)
+	return rec
+}
+
+type smtpUpdateResponse struct {
+	Success bool `json:"success"`
+	Data    struct {
+		ID       uint   `json:"id"`
+		Name     string `json:"name"`
+		Username string `json:"username"`
+		Hostname string `json:"hostname"`
+	} `json:"data"`
+}
+
+func smtpDecodeUpdate(t *testing.T, rec *httptest.ResponseRecorder) smtpUpdateResponse {
+	t.Helper()
+	var res smtpUpdateResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode update response %s: %v", rec.Body.String(), err)
+	}
+	return res
+}
+
+func smtpStoredCredential(t *testing.T, db *gorm.DB, id uint) models.SMTPCredential {
+	t.Helper()
+	var stored models.SMTPCredential
+	if err := db.Where("id = ?", id).First(&stored).Error; err != nil {
+		t.Fatalf("load credential %d: %v", id, err)
+	}
+	return stored
 }
 
 // The create flow picks the displayed host from the credential's connection
@@ -199,6 +239,175 @@ func TestSMTPCredentialCreateConnectionTypeHost(t *testing.T) {
 		}
 		if n != 0 {
 			t.Fatalf("refused create still wrote %d credential row(s)", n)
+		}
+	})
+}
+
+// The optional per-credential hostname override: when set at create (either
+// connection type) the response's host shows it; when left empty the host is
+// the server-derived one for the connection type. Invalid hostnames are
+// refused with a 400 and no row. On PUT the hostname is pointer-typed: key
+// absent → unchanged, a value → replaced (normalized), "" → reset to the
+// server-derived host; revoked credentials still refuse edits.
+func TestSMTPCredentialHostnameOverride(t *testing.T) {
+	const internalHost = "relay.internal.example"
+	const publicHost = "smtp.public.example"
+
+	t.Run("create with a custom hostname shows it as the host (internal type)", func(t *testing.T) {
+		o, db := newSMTPCredentialTestServer(t, internalHost, publicHost)
+		rec := smtpCreateRequest(t, o, `{"name": "ci", "hostname": "  SMTP.Custom.Example  "}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create = %d: %s", rec.Code, rec.Body.String())
+		}
+		res := smtpDecodeCreate(t, rec)
+		if res.Data.Host != "smtp.custom.example" {
+			t.Fatalf("host = %q, want the normalized override %q", res.Data.Host, "smtp.custom.example")
+		}
+		stored := smtpStoredCredential(t, db, res.Data.ID)
+		if stored.Hostname != "smtp.custom.example" {
+			t.Fatalf("persisted hostname = %q, want %q", stored.Hostname, "smtp.custom.example")
+		}
+		if stored.ConnectionType != smtprelay.ConnectionTypeInternal {
+			t.Fatalf("persisted connection_type = %q, want %q", stored.ConnectionType, smtprelay.ConnectionTypeInternal)
+		}
+	})
+
+	t.Run("create with a custom hostname shows it as the host (public type, override wins)", func(t *testing.T) {
+		o, db := newSMTPCredentialTestServer(t, internalHost, publicHost)
+		rec := smtpCreateRequest(t, o, `{"name": "edge", "connection_type": "public", "hostname": "Brand.Mail"}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create = %d: %s", rec.Code, rec.Body.String())
+		}
+		res := smtpDecodeCreate(t, rec)
+		if res.Data.Host != "brand.mail" {
+			t.Fatalf("host = %q, want the normalized override %q", res.Data.Host, "brand.mail")
+		}
+		stored := smtpStoredCredential(t, db, res.Data.ID)
+		if stored.Hostname != "brand.mail" || stored.ConnectionType != smtprelay.ConnectionTypePublic {
+			t.Fatalf("persisted = (hostname %q, type %q), want (%q, %q)", stored.Hostname, stored.ConnectionType, "brand.mail", smtprelay.ConnectionTypePublic)
+		}
+	})
+
+	t.Run("empty hostname with a public type shows the configured public host", func(t *testing.T) {
+		o, db := newSMTPCredentialTestServer(t, internalHost, publicHost)
+		rec := smtpCreateRequest(t, o, `{"name": "edge", "connection_type": "public"}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create = %d: %s", rec.Code, rec.Body.String())
+		}
+		res := smtpDecodeCreate(t, rec)
+		if res.Data.Host != publicHost {
+			t.Fatalf("host = %q, want the configured public hostname %q", res.Data.Host, publicHost)
+		}
+		stored := smtpStoredCredential(t, db, res.Data.ID)
+		if stored.Hostname != "" {
+			t.Fatalf("persisted hostname = %q, want the empty (server-derived) value", stored.Hostname)
+		}
+	})
+
+	t.Run("invalid hostname is refused with no row", func(t *testing.T) {
+		o, db := newSMTPCredentialTestServer(t, internalHost, publicHost)
+		rec := smtpCreateRequest(t, o, `{"name": "bad", "hostname": "a..b"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("create = %d: %s, want 400", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "invalid hostname") {
+			t.Fatalf("error body does not name the invalid hostname: %s", rec.Body.String())
+		}
+		var n int64
+		if err := db.Model(&models.SMTPCredential{}).Count(&n).Error; err != nil {
+			t.Fatalf("count credentials: %v", err)
+		}
+		if n != 0 {
+			t.Fatalf("refused create still wrote %d credential row(s)", n)
+		}
+	})
+
+	// seedCredential creates a credential with a fixed username and hostname
+	// override and returns its ID, ready for the PUT subtests below.
+	seedCredential := func(t *testing.T, o *okapi.TestServer) uint {
+		t.Helper()
+		rec := smtpCreateRequest(t, o, `{"name": "seeded", "username": "put.user", "hostname": "host.example"}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("seed create = %d: %s", rec.Code, rec.Body.String())
+		}
+		return smtpDecodeCreate(t, rec).Data.ID
+	}
+
+	t.Run("PUT without a hostname key leaves the override unchanged", func(t *testing.T) {
+		o, db := newSMTPCredentialTestServer(t, internalHost, publicHost)
+		id := seedCredential(t, o)
+		rec := smtpUpdateRequest(t, o, id, `{"name": "Renamed", "username": "put.user"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("update = %d: %s", rec.Code, rec.Body.String())
+		}
+		res := smtpDecodeUpdate(t, rec)
+		if res.Data.Hostname != "host.example" {
+			t.Fatalf("response hostname = %q, want the unchanged %q", res.Data.Hostname, "host.example")
+		}
+		if stored := smtpStoredCredential(t, db, id); stored.Hostname != "host.example" {
+			t.Fatalf("persisted hostname = %q, want the unchanged %q", stored.Hostname, "host.example")
+		}
+	})
+
+	t.Run("PUT with a hostname value replaces it (normalized)", func(t *testing.T) {
+		o, db := newSMTPCredentialTestServer(t, internalHost, publicHost)
+		id := seedCredential(t, o)
+		rec := smtpUpdateRequest(t, o, id, `{"name": "Renamed", "username": "put.user", "hostname": "New.Host"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("update = %d: %s", rec.Code, rec.Body.String())
+		}
+		res := smtpDecodeUpdate(t, rec)
+		if res.Data.Hostname != "new.host" {
+			t.Fatalf("response hostname = %q, want %q", res.Data.Hostname, "new.host")
+		}
+		if stored := smtpStoredCredential(t, db, id); stored.Hostname != "new.host" {
+			t.Fatalf("persisted hostname = %q, want %q", stored.Hostname, "new.host")
+		}
+	})
+
+	t.Run("PUT with an empty hostname resets to the server-derived host", func(t *testing.T) {
+		o, db := newSMTPCredentialTestServer(t, internalHost, publicHost)
+		id := seedCredential(t, o)
+		rec := smtpUpdateRequest(t, o, id, `{"name": "Renamed", "username": "put.user", "hostname": ""}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("update = %d: %s", rec.Code, rec.Body.String())
+		}
+		res := smtpDecodeUpdate(t, rec)
+		if res.Data.Hostname != "" {
+			t.Fatalf("response hostname = %q, want the empty (server-derived) value", res.Data.Hostname)
+		}
+		if stored := smtpStoredCredential(t, db, id); stored.Hostname != "" {
+			t.Fatalf("persisted hostname = %q, want the empty (server-derived) value", stored.Hostname)
+		}
+	})
+
+	t.Run("PUT with an invalid hostname is refused and keeps the stored one", func(t *testing.T) {
+		o, db := newSMTPCredentialTestServer(t, internalHost, publicHost)
+		id := seedCredential(t, o)
+		rec := smtpUpdateRequest(t, o, id, `{"name": "Renamed", "username": "put.user", "hostname": "a..b"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("update = %d: %s, want 400", rec.Code, rec.Body.String())
+		}
+		if stored := smtpStoredCredential(t, db, id); stored.Hostname != "host.example" {
+			t.Fatalf("refused update changed the persisted hostname to %q", stored.Hostname)
+		}
+	})
+
+	t.Run("PUT on a revoked credential is refused", func(t *testing.T) {
+		o, db := newSMTPCredentialTestServer(t, internalHost, publicHost)
+		id := seedCredential(t, o)
+		if err := db.Model(&models.SMTPCredential{}).Where("id = ?", id).Update("revoked", true).Error; err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+		rec := smtpUpdateRequest(t, o, id, `{"name": "Renamed", "username": "put.user", "hostname": "again.example"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("update = %d: %s, want 400", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "revoked SMTP credentials cannot be edited") {
+			t.Fatalf("error body does not name the revoked refusal: %s", rec.Body.String())
+		}
+		if stored := smtpStoredCredential(t, db, id); stored.Hostname != "host.example" {
+			t.Fatalf("refused update changed the persisted hostname to %q", stored.Hostname)
 		}
 	})
 }

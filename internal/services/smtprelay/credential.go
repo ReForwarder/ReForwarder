@@ -67,11 +67,19 @@ var (
 	ErrInvalidDomainScope    = errors.New("invalid domain_scope")
 	ErrDomainRequired        = errors.New("a domain is required when domain_scope is single")
 	ErrInvalidConnectionType = errors.New("invalid connection_type")
+	ErrInvalidHostname       = errors.New("invalid hostname")
 )
 
 // usernameRegexp pins the custom-username shape: 3-64 characters of
 // [a-z0-9._-], starting with a letter or digit.
 var usernameRegexp = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,63}$`)
+
+// hostnameRegexp pins the display-hostname override shape: lowercase letters,
+// digits, dots, hyphens and underscores, starting and ending with a letter or
+// digit, with no empty labels and no adjacent separators (each separator sits
+// between two letters/digits). Single-label names ("reforwarder") and FQDNs
+// ("smtp.example.com") both match; callers pass the normalized value.
+var hostnameRegexp = regexp.MustCompile(`^[a-z0-9]+(?:[-_.][a-z0-9]+)*$`)
 
 type CredentialService struct {
 	repo *repositories.SMTPCredentialRepository
@@ -91,6 +99,35 @@ func normalizeUsername(s string) string {
 // "smtp_<16 hex>" usernames satisfy it by construction).
 func validUsername(s string) bool {
 	return usernameRegexp.MatchString(s)
+}
+
+// normalizeHostname trims and lowercases a candidate display-hostname
+// override; empty stays empty (the server then derives the host from the
+// credential's connection type).
+func normalizeHostname(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// validHostname reports whether s (already normalized) is a syntactically
+// valid display-hostname override: 1-253 characters of [a-z0-9._-], starting
+// and ending with a letter or digit, with no empty labels and no adjacent
+// separators. It accepts single-label names ("reforwarder") as well as FQDNs
+// ("smtp.example.com").
+func validHostname(s string) bool {
+	return len(s) <= 253 && hostnameRegexp.MatchString(s)
+}
+
+// NormalizeHostname normalizes a candidate display-hostname override and
+// validates its shape. An empty result means "server-derived host" (the
+// connection type picks cfg.SMTPRelayHostname or
+// cfg.SMTPRelayPublicHostname); a non-empty value outside the pinned shape is
+// refused with ErrInvalidHostname.
+func NormalizeHostname(s string) (string, error) {
+	h := normalizeHostname(s)
+	if h != "" && !validHostname(h) {
+		return "", fmt.Errorf("%w: must be 1-253 characters of [a-z0-9._-] starting and ending with a letter or digit, with no empty labels", ErrInvalidHostname)
+	}
+	return h, nil
 }
 
 // normalizeDomain trims and lowercases a candidate scope domain.
@@ -133,24 +170,32 @@ func normalizeConnectionType(s string) (string, error) {
 }
 
 // GenerateCredential keeps the pre-scope signature: the username is generated
-// ("smtp_" + 16 hex chars), the credential is unrestricted ("multiple") and
-// carries the default internal connection type.
+// ("smtp_" + 16 hex chars), the credential is unrestricted ("multiple"),
+// carries the default internal connection type and no hostname override (the
+// displayed host is the server-derived one).
 func (s *CredentialService) GenerateCredential(userID, workspaceID uint, name string, allowedIPs []string) (username, password string, cred *models.SMTPCredential, err error) {
-	return s.GenerateCredentialWithOpts(userID, workspaceID, name, allowedIPs, "", "", "", "")
+	return s.GenerateCredentialWithOpts(userID, workspaceID, name, allowedIPs, "", "", "", "", "")
 }
 
 // GenerateCredentialWithOpts creates a credential with an optional custom
-// username, an optional per-credential domain scope and an optional
-// connection type ("" → internal). An empty username falls back to the
-// generated "smtp_<16 hex>" path; a custom one is normalized, validated and
-// pre-checked for uniqueness (the uniqueIndex on the column stays the last
-// line of defense, mapped to ErrUsernameTaken).
-func (s *CredentialService) GenerateCredentialWithOpts(userID, workspaceID uint, name string, allowedIPs []string, username, domainScope, domain, connectionType string) (string, string, *models.SMTPCredential, error) {
+// username, an optional per-credential domain scope, an optional connection
+// type ("" → internal) and an optional display-hostname override ("" → the
+// server-derived host for the connection type). An empty username falls back
+// to the generated "smtp_<16 hex>" path; a custom one is normalized,
+// validated and pre-checked for uniqueness (the uniqueIndex on the column
+// stays the last line of defense, mapped to ErrUsernameTaken). A non-empty
+// hostname is normalized (trim + lowercase) and shape-validated; the
+// normalized value is what gets stored.
+func (s *CredentialService) GenerateCredentialWithOpts(userID, workspaceID uint, name string, allowedIPs []string, username, domainScope, domain, connectionType, hostname string) (string, string, *models.SMTPCredential, error) {
 	scope, scopedDomain, err := normalizeDomainScope(domainScope, domain)
 	if err != nil {
 		return "", "", nil, err
 	}
 	connType, err := normalizeConnectionType(connectionType)
+	if err != nil {
+		return "", "", nil, err
+	}
+	hostname, err = NormalizeHostname(hostname)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -194,6 +239,7 @@ func (s *CredentialService) GenerateCredentialWithOpts(userID, workspaceID uint,
 		DomainScope:    scope,
 		Domain:         scopedDomain,
 		ConnectionType: connType,
+		Hostname:       hostname,
 	}
 
 	if err = s.repo.Create(cred); err != nil {
@@ -207,10 +253,13 @@ func (s *CredentialService) GenerateCredentialWithOpts(userID, workspaceID uint,
 }
 
 // UpdateIdentity normalizes and validates the credential's editable identity
-// (display name + username), refuses revoked credentials, enforces username
-// uniqueness excluding the credential's own row, and persists the change. On
-// success cred carries the updated values (the caller returns it directly).
-func (s *CredentialService) UpdateIdentity(cred *models.SMTPCredential, name, username string) error {
+// (display name, username and the optional display-hostname override), refuses
+// revoked credentials, enforces username uniqueness excluding the credential's
+// own row, and persists the change. A nil hostname leaves the stored override
+// unchanged (backward compatibility); a non-nil one replaces it — an empty
+// string resets to the server-derived host. On success cred carries the
+// updated values (the caller returns it directly).
+func (s *CredentialService) UpdateIdentity(cred *models.SMTPCredential, name, username string, hostname *string) error {
 	if cred.Revoked {
 		return ErrCredentialRevoked
 	}
@@ -222,12 +271,24 @@ func (s *CredentialService) UpdateIdentity(cred *models.SMTPCredential, name, us
 	if !validUsername(username) {
 		return fmt.Errorf("%w: must be 3-64 characters of [a-z0-9._-] starting with a letter or digit", ErrInvalidUsername)
 	}
+	updates := map[string]any{"name": name, "username": username}
+	newHostname := ""
+	hostnameChanged := false
+	if hostname != nil {
+		h, err := NormalizeHostname(*hostname)
+		if err != nil {
+			return err
+		}
+		updates["hostname"] = h
+		newHostname = h
+		hostnameChanged = true
+	}
 	if existing, lookupErr := s.repo.FindByUsernameExcludingID(username, cred.ID); lookupErr == nil && existing != nil {
 		return ErrUsernameTaken
 	} else if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 		return lookupErr
 	}
-	if err := s.repo.Updates(cred.ID, map[string]any{"name": name, "username": username}); err != nil {
+	if err := s.repo.Updates(cred.ID, updates); err != nil {
 		if isDuplicateKeyError(err) {
 			return ErrUsernameTaken
 		}
@@ -235,7 +296,26 @@ func (s *CredentialService) UpdateIdentity(cred *models.SMTPCredential, name, us
 	}
 	cred.Name = name
 	cred.Username = username
+	if hostnameChanged {
+		cred.Hostname = newHostname
+	}
 	return nil
+}
+
+// DisplayHost returns the SMTP host the dashboard displays for cred: the
+// credential's per-credential hostname override when one was set, otherwise
+// the server-derived host for its connection type (internalHost for the
+// internal type, publicHost for the public one). Display metadata only — the
+// same credential authenticates on either hostname. Exported so the HTTP
+// handler stays thin.
+func DisplayHost(cred *models.SMTPCredential, internalHost, publicHost string) string {
+	if cred.Hostname != "" {
+		return cred.Hostname
+	}
+	if cred.ConnectionType == ConnectionTypePublic {
+		return publicHost
+	}
+	return internalHost
 }
 
 // isDuplicateKeyError reports whether err is a unique-constraint violation.

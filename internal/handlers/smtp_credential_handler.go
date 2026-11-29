@@ -65,6 +65,11 @@ type CreateSMTPCredentialRequest struct {
 		DomainScope    string   `json:"domain_scope"`
 		Domain         string   `json:"domain"`
 		ConnectionType string   `json:"connection_type"`
+		// Hostname is the optional display-hostname override: when set, the
+		// generated SMTP connection configuration shows it as the host (both
+		// connection types); empty keeps the server-derived host. Never
+		// mandatory, not unique per credential.
+		Hostname string `json:"hostname"`
 	} `json:"body"`
 }
 
@@ -77,6 +82,11 @@ type UpdateSMTPCredentialRequest struct {
 	Body struct {
 		Name     string `json:"name" required:"true"`
 		Username string `json:"username" required:"true"`
+		// Hostname is optional and pointer-typed so three cases are
+		// distinguishable: key absent → override unchanged; present with ""
+		// → reset to the server-derived host; present with a value → the
+		// new validated override.
+		Hostname *string `json:"hostname"`
 	} `json:"body"`
 }
 
@@ -102,7 +112,9 @@ func (h *SMTPCredentialHandler) Create(c *okapi.Context, req *CreateSMTPCredenti
 	// either hostname. Normalized here exactly like domain_scope above; the
 	// service re-validates (ErrInvalidConnectionType → 400). A public type is
 	// refused when the server has no public endpoint configured — never
-	// advertise an unconfigured hostname.
+	// advertise an unconfigured hostname. The displayed host itself is
+	// resolved after creation via smtprelay.DisplayHost: the per-credential
+	// override, when set, wins over the connection type.
 	connectionType := strings.ToLower(strings.TrimSpace(req.Body.ConnectionType))
 	switch connectionType {
 	case "":
@@ -112,12 +124,16 @@ func (h *SMTPCredentialHandler) Create(c *okapi.Context, req *CreateSMTPCredenti
 	default:
 		return c.AbortBadRequest(`connection_type must be "", "internal" or "public"`)
 	}
-	host := h.cfg.SMTPRelayHostname
-	if connectionType == smtprelay.ConnectionTypePublic {
-		if strings.TrimSpace(h.cfg.SMTPRelayPublicHostname) == "" {
-			return c.AbortBadRequest("Public SMTP endpoint is not configured on this server")
-		}
-		host = h.cfg.SMTPRelayPublicHostname
+	if connectionType == smtprelay.ConnectionTypePublic && strings.TrimSpace(h.cfg.SMTPRelayPublicHostname) == "" {
+		return c.AbortBadRequest("Public SMTP endpoint is not configured on this server")
+	}
+
+	// Optional display-hostname override: normalized (trim + lowercase) and
+	// shape-validated up front (ErrInvalidHostname → 400); the service
+	// re-validates. Empty keeps the connection-type-derived host.
+	hostname, err := smtprelay.NormalizeHostname(req.Body.Hostname)
+	if err != nil {
+		return c.AbortBadRequest("invalid hostname: must be 1-253 characters of [a-z0-9._-] starting and ending with a letter or digit, with no empty labels", err)
 	}
 
 	domainScope := req.Body.DomainScope
@@ -145,7 +161,7 @@ func (h *SMTPCredentialHandler) Create(c *okapi.Context, req *CreateSMTPCredenti
 
 	username, password, cred, err := h.service.GenerateCredentialWithOpts(
 		scope.UserID, *scope.WorkspaceID, req.Body.Name, req.Body.AllowedIPs,
-		req.Body.Username, domainScope, domain, connectionType)
+		req.Body.Username, domainScope, domain, connectionType, hostname)
 	if err != nil {
 		switch {
 		case errors.Is(err, smtprelay.ErrUsernameTaken):
@@ -154,7 +170,7 @@ func (h *SMTPCredentialHandler) Create(c *okapi.Context, req *CreateSMTPCredenti
 			return c.AbortBadRequest("invalid username: must be 3-64 characters of [a-z0-9._-] starting with a letter or digit", err)
 		case errors.Is(err, smtprelay.ErrInvalidName):
 			return c.AbortBadRequest(err.Error(), err)
-		case errors.Is(err, smtprelay.ErrInvalidDomainScope), errors.Is(err, smtprelay.ErrDomainRequired), errors.Is(err, smtprelay.ErrInvalidConnectionType):
+		case errors.Is(err, smtprelay.ErrInvalidDomainScope), errors.Is(err, smtprelay.ErrDomainRequired), errors.Is(err, smtprelay.ErrInvalidConnectionType), errors.Is(err, smtprelay.ErrInvalidHostname):
 			return c.AbortBadRequest(err.Error(), err)
 		default:
 			return c.AbortInternalServerError("failed to create SMTP credential", err)
@@ -172,7 +188,7 @@ func (h *SMTPCredentialHandler) Create(c *okapi.Context, req *CreateSMTPCredenti
 		"name":       cred.Name,
 		"username":   username,
 		"password":   password,
-		"host":       host,
+		"host":       smtprelay.DisplayHost(cred, h.cfg.SMTPRelayHostname, h.cfg.SMTPRelayPublicHostname),
 		"port":       h.cfg.SMTPRelayPort,
 		"encryption": h.cfg.SMTPRelayTLSMode,
 		"created_at": cred.CreatedAt,
@@ -204,8 +220,11 @@ func (h *SMTPCredentialHandler) Get(c *okapi.Context, req *GetSMTPCredentialRequ
 	return ok(c, cred)
 }
 
-// Update renames a credential and/or changes its username (RF-F033). Editing
-// a revoked credential is refused with a 400; a taken username is a 409.
+// Update renames a credential and/or changes its username and/or changes its
+// display-hostname override (RF-F033). The hostname is pointer-typed: absent
+// → unchanged, "" → reset to the server-derived host, a value → the new
+// validated override. Editing a revoked credential is refused with a 400; a
+// taken username is a 409.
 func (h *SMTPCredentialHandler) Update(c *okapi.Context, req *UpdateSMTPCredentialRequest) error {
 	if err := requireEdit(c); err != nil {
 		return c.AbortForbidden("Insufficient workspace permissions", err)
@@ -215,13 +234,13 @@ func (h *SMTPCredentialHandler) Update(c *okapi.Context, req *UpdateSMTPCredenti
 		return c.AbortNotFound("SMTP credential not found")
 	}
 
-	if err := h.service.UpdateIdentity(cred, req.Body.Name, req.Body.Username); err != nil {
+	if err := h.service.UpdateIdentity(cred, req.Body.Name, req.Body.Username, req.Body.Hostname); err != nil {
 		switch {
 		case errors.Is(err, smtprelay.ErrUsernameTaken):
 			return c.AbortConflict("an SMTP credential with this username already exists", err)
 		case errors.Is(err, smtprelay.ErrCredentialRevoked):
 			return c.AbortBadRequest("revoked SMTP credentials cannot be edited", err)
-		case errors.Is(err, smtprelay.ErrInvalidName), errors.Is(err, smtprelay.ErrInvalidUsername):
+		case errors.Is(err, smtprelay.ErrInvalidName), errors.Is(err, smtprelay.ErrInvalidUsername), errors.Is(err, smtprelay.ErrInvalidHostname):
 			return c.AbortBadRequest(err.Error(), err)
 		default:
 			return c.AbortInternalServerError("failed to update SMTP credential", err)

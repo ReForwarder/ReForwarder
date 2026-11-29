@@ -154,7 +154,7 @@ func newCredentialService(t *testing.T) *CredentialService {
 // the returned value and on the persisted credential.
 func TestGenerateCredentialCustomUsernameNormalized(t *testing.T) {
 	svc := newCredentialService(t)
-	username, password, cred, err := svc.GenerateCredentialWithOpts(7, 3, "CI", nil, "  MyApp.User  ", "", "", "")
+	username, password, cred, err := svc.GenerateCredentialWithOpts(7, 3, "CI", nil, "  MyApp.User  ", "", "", "", "")
 	if err != nil {
 		t.Fatalf("GenerateCredentialWithOpts() error = %v", err)
 	}
@@ -181,7 +181,7 @@ func TestGenerateCredentialCustomUsernameInvalid(t *testing.T) {
 		"ünicode",               // non-ASCII
 		strings.Repeat("a", 65), // too long (65 > 64)
 	} {
-		_, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, name, "", "", "")
+		_, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, name, "", "", "", "")
 		if !errors.Is(err, ErrInvalidUsername) {
 			t.Errorf("GenerateCredentialWithOpts(username=%q) error = %v, want ErrInvalidUsername", name, err)
 		}
@@ -192,10 +192,10 @@ func TestGenerateCredentialCustomUsernameInvalid(t *testing.T) {
 // ErrUsernameTaken, even from a different user.
 func TestGenerateCredentialCustomUsernameTaken(t *testing.T) {
 	svc := newCredentialService(t)
-	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "first", nil, "taken.user", "", "", ""); err != nil {
+	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "first", nil, "taken.user", "", "", "", ""); err != nil {
 		t.Fatalf("first create: %v", err)
 	}
-	_, _, _, err := svc.GenerateCredentialWithOpts(8, 3, "second", nil, "Taken.User", "", "", "")
+	_, _, _, err := svc.GenerateCredentialWithOpts(8, 3, "second", nil, "Taken.User", "", "", "", "")
 	if !errors.Is(err, ErrUsernameTaken) {
 		t.Fatalf("duplicate username error = %v, want ErrUsernameTaken", err)
 	}
@@ -235,14 +235,14 @@ func TestGenerateCredentialAutoUsernameUnchanged(t *testing.T) {
 func TestGenerateCredentialDomainScope(t *testing.T) {
 	svc := newCredentialService(t)
 
-	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, "", "both", "", ""); !errors.Is(err, ErrInvalidDomainScope) {
+	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, "", "both", "", "", ""); !errors.Is(err, ErrInvalidDomainScope) {
 		t.Fatalf("bad scope error = %v, want ErrInvalidDomainScope", err)
 	}
-	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, "", "single", "   ", ""); !errors.Is(err, ErrDomainRequired) {
+	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, "", "single", "   ", "", ""); !errors.Is(err, ErrDomainRequired) {
 		t.Fatalf("single-without-domain error = %v, want ErrDomainRequired", err)
 	}
 
-	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "multi", nil, "", DomainScopeMultiple, "Example.COM", "")
+	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "multi", nil, "", DomainScopeMultiple, "Example.COM", "", "")
 	if err != nil {
 		t.Fatalf("multiple-scope create: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestGenerateCredentialDomainScope(t *testing.T) {
 		t.Errorf("multiple scope = (%q, %q), want (%q, \"\")", cred.DomainScope, cred.Domain, DomainScopeMultiple)
 	}
 
-	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "default", nil, "", "", "", "")
+	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "default", nil, "", "", "", "", "")
 	if err != nil {
 		t.Fatalf("empty-scope create: %v", err)
 	}
@@ -258,7 +258,7 @@ func TestGenerateCredentialDomainScope(t *testing.T) {
 		t.Errorf("empty scope = (%q, %q), want (%q, \"\")", cred.DomainScope, cred.Domain, DomainScopeMultiple)
 	}
 
-	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "single", nil, "", DomainScopeSingle, " Example.COM ", "")
+	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "single", nil, "", DomainScopeSingle, " Example.COM ", "", "")
 	if err != nil {
 		t.Fatalf("single-scope create: %v", err)
 	}
@@ -272,18 +272,18 @@ func TestGenerateCredentialDomainScope(t *testing.T) {
 // username is allowed; revoked credentials refuse edits.
 func TestUpdateIdentity(t *testing.T) {
 	svc := newCredentialService(t)
-	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "Old Name", nil, "old.user", "", "", "")
+	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "Old Name", nil, "old.user", "", "", "", "")
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	_, _, other, err := svc.GenerateCredentialWithOpts(7, 3, "Other", nil, "other.user", "", "", "")
+	_, _, other, err := svc.GenerateCredentialWithOpts(7, 3, "Other", nil, "other.user", "", "", "", "")
 	if err != nil {
 		t.Fatalf("create other: %v", err)
 	}
 
 	// Success: name and username are normalized, updated in memory and
 	// persisted.
-	if err := svc.UpdateIdentity(cred, "  New Name  ", "New.User"); err != nil {
+	if err := svc.UpdateIdentity(cred, "  New Name  ", "New.User", nil); err != nil {
 		t.Fatalf("UpdateIdentity() error = %v", err)
 	}
 	if cred.Name != "New Name" || cred.Username != "new.user" {
@@ -298,25 +298,25 @@ func TestUpdateIdentity(t *testing.T) {
 	}
 
 	// Taking another credential's username is refused.
-	if err := svc.UpdateIdentity(other, "Other", "new.user"); !errors.Is(err, ErrUsernameTaken) {
+	if err := svc.UpdateIdentity(other, "Other", "new.user", nil); !errors.Is(err, ErrUsernameTaken) {
 		t.Fatalf("cross-credential duplicate error = %v, want ErrUsernameTaken", err)
 	}
 
 	// Keeping one's own username (duplicate-excluding-self) is allowed.
-	if err := svc.UpdateIdentity(cred, "Renamed", "new.user"); err != nil {
+	if err := svc.UpdateIdentity(cred, "Renamed", "new.user", nil); err != nil {
 		t.Fatalf("identity-preserving update error = %v, want nil", err)
 	}
 
 	// Re-casing one's own username normalizes to self → allowed.
-	if err := svc.UpdateIdentity(cred, "Renamed", "NEW.USER"); err != nil {
+	if err := svc.UpdateIdentity(cred, "Renamed", "NEW.USER", nil); err != nil {
 		t.Fatalf("own-username re-case error = %v, want nil", err)
 	}
 
 	// Validation refusals: empty name, malformed username.
-	if err := svc.UpdateIdentity(other, "   ", "other.user"); !errors.Is(err, ErrInvalidName) {
+	if err := svc.UpdateIdentity(other, "   ", "other.user", nil); !errors.Is(err, ErrInvalidName) {
 		t.Fatalf("empty-name error = %v, want ErrInvalidName", err)
 	}
-	if err := svc.UpdateIdentity(other, "Other", "ab"); !errors.Is(err, ErrInvalidUsername) {
+	if err := svc.UpdateIdentity(other, "Other", "ab", nil); !errors.Is(err, ErrInvalidUsername) {
 		t.Fatalf("short-username error = %v, want ErrInvalidUsername", err)
 	}
 
@@ -328,7 +328,7 @@ func TestUpdateIdentity(t *testing.T) {
 	if ferr != nil {
 		t.Fatalf("reload revoked: %v", ferr)
 	}
-	if err := svc.UpdateIdentity(revoked, "X", "renamed.user"); !errors.Is(err, ErrCredentialRevoked) {
+	if err := svc.UpdateIdentity(revoked, "X", "renamed.user", nil); !errors.Is(err, ErrCredentialRevoked) {
 		t.Fatalf("revoked error = %v, want ErrCredentialRevoked", err)
 	}
 	if revoked.Name == "X" {
@@ -393,7 +393,7 @@ func TestGenerateCredentialConnectionType(t *testing.T) {
 	svc := newCredentialService(t)
 
 	// Empty → internal, both in memory and persisted.
-	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "default", nil, "conn.default", "", "", "")
+	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "default", nil, "conn.default", "", "", "", "")
 	if err != nil {
 		t.Fatalf("empty connection_type create: %v", err)
 	}
@@ -415,7 +415,7 @@ func TestGenerateCredentialConnectionType(t *testing.T) {
 		{"internal", ConnectionTypeInternal},
 		{"  PUBLIC  ", ConnectionTypePublic},
 	} {
-		_, _, c, err := svc.GenerateCredentialWithOpts(7, 3, "typed", nil, "conn."+strings.ToLower(tc.want)+"."+strings.ReplaceAll(tc.in, " ", ""), "", "", tc.in)
+		_, _, c, err := svc.GenerateCredentialWithOpts(7, 3, "typed", nil, "conn."+strings.ToLower(tc.want)+"."+strings.ReplaceAll(tc.in, " ", ""), "", "", tc.in, "")
 		if err != nil {
 			t.Fatalf("connection_type %q create: %v", tc.in, err)
 		}
@@ -425,11 +425,229 @@ func TestGenerateCredentialConnectionType(t *testing.T) {
 	}
 
 	// An invalid value is refused before anything is created.
-	_, _, _, err = svc.GenerateCredentialWithOpts(7, 3, "bad", nil, "conn.bad", "", "", "both")
+	_, _, _, err = svc.GenerateCredentialWithOpts(7, 3, "bad", nil, "conn.bad", "", "", "both", "")
 	if !errors.Is(err, ErrInvalidConnectionType) {
 		t.Fatalf("invalid connection_type error = %v, want ErrInvalidConnectionType", err)
 	}
 	if _, ferr := svc.repo.FindByUsername("conn.bad"); !errors.Is(ferr, gorm.ErrRecordNotFound) {
 		t.Errorf("invalid connection_type still created a row: %v", ferr)
+	}
+}
+
+// ---------- optional display-hostname override ----------
+
+// normalizeHostname: trim + lowercase; empty stays empty (server-derived host).
+func TestNormalizeHostname(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"", ""},
+		{"   ", ""},
+		{"smtp.example.com", "smtp.example.com"},
+		{"  SMTP.Example.COM  ", "smtp.example.com"},
+		{"\tReForwarder\n", "reforwarder"},
+		{"A-B.C_D", "a-b.c_d"},
+	} {
+		if got := normalizeHostname(tc.in); got != tc.want {
+			t.Errorf("normalizeHostname(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// validHostname (callers pass normalized values): single-label names and
+// FQDNs of [a-z0-9._-] that start and end with a letter or digit, with no
+// empty labels and no adjacent separators, up to 253 characters.
+func TestValidHostname(t *testing.T) {
+	for _, s := range []string{
+		"reforwarder",
+		"smtp.example.com",
+		"a-b.c_d",
+		"a",
+		"a-b",
+		"x_y",
+		"a.b.c.d",
+		strings.Repeat("a", 253), // at the 253-character limit
+	} {
+		if !validHostname(s) {
+			t.Errorf("validHostname(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{
+		"",                       // empty (callers treat it as "auto", but the shape check itself refuses)
+		".",                      // separator only
+		".lead",                  // leading separator
+		"trail-",                 // trailing separator
+		"trail_",                 // trailing separator
+		"a..b",                   // empty label between dots
+		"a.-b",                   // adjacent separators
+		"a_.b",                   // adjacent separators
+		"a--b",                   // adjacent separators
+		"a b",                    // space
+		"a!b",                    // punctuation outside [._-]
+		"ünicode",                // non-ASCII
+		strings.Repeat("a", 254), // too long
+	} {
+		if validHostname(s) {
+			t.Errorf("validHostname(%q) = true, want false", s)
+		}
+	}
+}
+
+// GenerateCredentialWithOpts persists the normalized hostname override; an
+// empty one stores "" (server-derived host) and an invalid one is refused
+// before anything is created.
+func TestGenerateCredentialHostname(t *testing.T) {
+	svc := newCredentialService(t)
+
+	// A custom hostname is trimmed and lowercased before it is stored, both
+	// in memory and persisted.
+	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "override", nil, "host.override", "", "", "", "  SMTP.Example.COM  ")
+	if err != nil {
+		t.Fatalf("hostname create: %v", err)
+	}
+	if cred.Hostname != "smtp.example.com" {
+		t.Fatalf("in-memory hostname = %q, want %q", cred.Hostname, "smtp.example.com")
+	}
+	stored, ferr := svc.repo.FindByID(cred.ID)
+	if ferr != nil {
+		t.Fatalf("reload: %v", ferr)
+	}
+	if stored.Hostname != "smtp.example.com" {
+		t.Fatalf("persisted hostname = %q, want %q", stored.Hostname, "smtp.example.com")
+	}
+
+	// Empty (or whitespace-only) → no override, in memory and persisted.
+	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "auto", nil, "host.auto", "", "", "", "   ")
+	if err != nil {
+		t.Fatalf("empty-hostname create: %v", err)
+	}
+	if cred.Hostname != "" {
+		t.Fatalf("in-memory hostname = %q, want the empty (server-derived) value", cred.Hostname)
+	}
+	stored, ferr = svc.repo.FindByID(cred.ID)
+	if ferr != nil {
+		t.Fatalf("reload: %v", ferr)
+	}
+	if stored.Hostname != "" {
+		t.Fatalf("persisted hostname = %q, want the empty (server-derived) value", stored.Hostname)
+	}
+
+	// An invalid value is refused before anything is created.
+	_, _, _, err = svc.GenerateCredentialWithOpts(7, 3, "bad", nil, "host.bad", "", "", "", "a..b")
+	if !errors.Is(err, ErrInvalidHostname) {
+		t.Fatalf("invalid hostname error = %v, want ErrInvalidHostname", err)
+	}
+	if _, ferr := svc.repo.FindByUsername("host.bad"); !errors.Is(ferr, gorm.ErrRecordNotFound) {
+		t.Errorf("invalid hostname still created a row: %v", ferr)
+	}
+}
+
+// DisplayHost: the per-credential override wins for both connection types;
+// without one, the server-derived host is picked per connection type.
+func TestDisplayHost(t *testing.T) {
+	const internalHost = "relay.internal.example"
+	const publicHost = "smtp.public.example"
+
+	for _, tc := range []struct {
+		connectionType string
+		hostname       string
+		want           string
+	}{
+		{ConnectionTypeInternal, "", internalHost},
+		{ConnectionTypePublic, "", publicHost},
+		{ConnectionTypeInternal, "custom.example", "custom.example"},
+		{ConnectionTypePublic, "custom.example", "custom.example"},
+	} {
+		cred := &models.SMTPCredential{ConnectionType: tc.connectionType, Hostname: tc.hostname}
+		if got := DisplayHost(cred, internalHost, publicHost); got != tc.want {
+			t.Errorf("DisplayHost(type=%q, hostname=%q) = %q, want %q", tc.connectionType, tc.hostname, got, tc.want)
+		}
+	}
+}
+
+// UpdateIdentity hostname semantics: nil leaves the stored override unchanged
+// (in memory and persisted), a value replaces it (normalized), an empty value
+// resets it to the server-derived host, an invalid value is refused without
+// touching the row, and revoked credentials refuse edits outright.
+func TestUpdateIdentityHostname(t *testing.T) {
+	svc := newCredentialService(t)
+	strPtr := func(s string) *string { return &s }
+
+	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "Hosted", nil, "hosted.user", "", "", "", "Host.Example")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if cred.Hostname != "host.example" {
+		t.Fatalf("stored hostname = %q, want %q", cred.Hostname, "host.example")
+	}
+
+	// nil → unchanged, in memory and persisted.
+	if err := svc.UpdateIdentity(cred, "Hosted", "hosted.user", nil); err != nil {
+		t.Fatalf("nil-hostname update: %v", err)
+	}
+	if cred.Hostname != "host.example" {
+		t.Fatalf("nil hostname changed the in-memory override to %q", cred.Hostname)
+	}
+	stored, ferr := svc.repo.FindByID(cred.ID)
+	if ferr != nil {
+		t.Fatalf("reload: %v", ferr)
+	}
+	if stored.Hostname != "host.example" {
+		t.Fatalf("nil hostname changed the persisted override to %q", stored.Hostname)
+	}
+
+	// A value replaces the override (normalized).
+	if err := svc.UpdateIdentity(cred, "Hosted", "hosted.user", strPtr("New.Host")); err != nil {
+		t.Fatalf("hostname update: %v", err)
+	}
+	if cred.Hostname != "new.host" {
+		t.Fatalf("in-memory override = %q, want %q", cred.Hostname, "new.host")
+	}
+	stored, ferr = svc.repo.FindByID(cred.ID)
+	if ferr != nil {
+		t.Fatalf("reload: %v", ferr)
+	}
+	if stored.Hostname != "new.host" {
+		t.Fatalf("persisted override = %q, want %q", stored.Hostname, "new.host")
+	}
+
+	// Empty (whitespace-only) → reset to the server-derived host.
+	if err := svc.UpdateIdentity(cred, "Hosted", "hosted.user", strPtr("   ")); err != nil {
+		t.Fatalf("hostname reset: %v", err)
+	}
+	if cred.Hostname != "" {
+		t.Fatalf("in-memory override after reset = %q, want the empty value", cred.Hostname)
+	}
+	stored, ferr = svc.repo.FindByID(cred.ID)
+	if ferr != nil {
+		t.Fatalf("reload: %v", ferr)
+	}
+	if stored.Hostname != "" {
+		t.Fatalf("persisted override after reset = %q, want the empty value", stored.Hostname)
+	}
+
+	// An invalid value is refused and leaves the override untouched.
+	if err := svc.UpdateIdentity(cred, "Hosted", "hosted.user", strPtr("a..b")); !errors.Is(err, ErrInvalidHostname) {
+		t.Fatalf("invalid hostname error = %v, want ErrInvalidHostname", err)
+	}
+	stored, ferr = svc.repo.FindByID(cred.ID)
+	if ferr != nil {
+		t.Fatalf("reload after refusal: %v", ferr)
+	}
+	if stored.Hostname != "" {
+		t.Fatalf("refused update changed the persisted override to %q", stored.Hostname)
+	}
+
+	// Revoked credentials refuse edits (hostname included).
+	if err := svc.repo.Revoke(cred.ID); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	revoked, ferr := svc.repo.FindByID(cred.ID)
+	if ferr != nil {
+		t.Fatalf("reload revoked: %v", ferr)
+	}
+	if err := svc.UpdateIdentity(revoked, "X", "renamed.user", strPtr("again.example")); !errors.Is(err, ErrCredentialRevoked) {
+		t.Fatalf("revoked error = %v, want ErrCredentialRevoked", err)
+	}
+	if revoked.Hostname == "again.example" {
+		t.Error("revoked credential hostname was modified")
 	}
 }
