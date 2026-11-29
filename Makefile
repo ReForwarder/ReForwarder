@@ -5,7 +5,9 @@ BUILD_DIR := bin
 UI_DIR := web
 # Where `go build` picks the dashboard up for embedding (see internal/web).
 EMBED_UI_DIR := internal/web/dist
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+# git describe, with the tag's leading "v" stripped: the dashboard footer
+# prepends "v" itself and the release check re-adds it (empty describe → dev).
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed -e 's/^v//' -e 's/^$$/dev/')
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 LDFLAGS := -X github.com/goposta/posta/internal/config.Version=$(VERSION) -X github.com/goposta/posta/internal/config.CommitID=$(COMMIT)
 build:

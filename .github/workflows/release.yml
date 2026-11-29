@@ -67,3 +67,25 @@ jobs:
             ghcr.io/reforwarder/reforwarder:${{ env.CHANNEL_TAG }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # The release check (/repos/.../releases) reads GitHub Release objects,
+      # not tags — a tag alone would never notify.
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          EXTRA=()
+          if [[ "$CHANNEL_TAG" == "rc" ]]; then
+            EXTRA+=(--prerelease)
+          fi
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME already exists — leaving it untouched"
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "ReForwarder $GITHUB_REF_NAME" \
+              --generate-notes \
+              --verify-tag \
+              "${EXTRA[@]}"
+          fi
