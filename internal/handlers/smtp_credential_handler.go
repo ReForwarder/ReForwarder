@@ -59,11 +59,12 @@ func (h *SMTPCredentialHandler) SetDomainRepo(repo *repositories.DomainRepositor
 
 type CreateSMTPCredentialRequest struct {
 	Body struct {
-		Name        string   `json:"name" required:"true"`
-		AllowedIPs  []string `json:"allowed_ips"`
-		Username    string   `json:"username"`
-		DomainScope string   `json:"domain_scope"`
-		Domain      string   `json:"domain"`
+		Name           string   `json:"name" required:"true"`
+		AllowedIPs     []string `json:"allowed_ips"`
+		Username       string   `json:"username"`
+		DomainScope    string   `json:"domain_scope"`
+		Domain         string   `json:"domain"`
+		ConnectionType string   `json:"connection_type"`
 	} `json:"body"`
 }
 
@@ -96,6 +97,29 @@ func (h *SMTPCredentialHandler) Create(c *okapi.Context, req *CreateSMTPCredenti
 		return c.AbortBadRequest("a workspace is required to create SMTP credentials")
 	}
 
+	// Connection type: display metadata picking which SMTP hostname the
+	// dashboard shows. Fixed at creation; the same credential authenticates on
+	// either hostname. Normalized here exactly like domain_scope above; the
+	// service re-validates (ErrInvalidConnectionType → 400). A public type is
+	// refused when the server has no public endpoint configured — never
+	// advertise an unconfigured hostname.
+	connectionType := strings.ToLower(strings.TrimSpace(req.Body.ConnectionType))
+	switch connectionType {
+	case "":
+		connectionType = smtprelay.ConnectionTypeInternal
+	case smtprelay.ConnectionTypeInternal, smtprelay.ConnectionTypePublic:
+		// pass through
+	default:
+		return c.AbortBadRequest(`connection_type must be "", "internal" or "public"`)
+	}
+	host := h.cfg.SMTPRelayHostname
+	if connectionType == smtprelay.ConnectionTypePublic {
+		if strings.TrimSpace(h.cfg.SMTPRelayPublicHostname) == "" {
+			return c.AbortBadRequest("Public SMTP endpoint is not configured on this server")
+		}
+		host = h.cfg.SMTPRelayPublicHostname
+	}
+
 	domainScope := req.Body.DomainScope
 	domain := ""
 	switch domainScope {
@@ -121,7 +145,7 @@ func (h *SMTPCredentialHandler) Create(c *okapi.Context, req *CreateSMTPCredenti
 
 	username, password, cred, err := h.service.GenerateCredentialWithOpts(
 		scope.UserID, *scope.WorkspaceID, req.Body.Name, req.Body.AllowedIPs,
-		req.Body.Username, domainScope, domain)
+		req.Body.Username, domainScope, domain, connectionType)
 	if err != nil {
 		switch {
 		case errors.Is(err, smtprelay.ErrUsernameTaken):
@@ -130,21 +154,25 @@ func (h *SMTPCredentialHandler) Create(c *okapi.Context, req *CreateSMTPCredenti
 			return c.AbortBadRequest("invalid username: must be 3-64 characters of [a-z0-9._-] starting with a letter or digit", err)
 		case errors.Is(err, smtprelay.ErrInvalidName):
 			return c.AbortBadRequest(err.Error(), err)
-		case errors.Is(err, smtprelay.ErrInvalidDomainScope), errors.Is(err, smtprelay.ErrDomainRequired):
+		case errors.Is(err, smtprelay.ErrInvalidDomainScope), errors.Is(err, smtprelay.ErrDomainRequired), errors.Is(err, smtprelay.ErrInvalidConnectionType):
 			return c.AbortBadRequest(err.Error(), err)
 		default:
 			return c.AbortInternalServerError("failed to create SMTP credential", err)
 		}
 	}
 
-	h.audit.LogCtx(c, "smtprelay.created", "SMTP relay credential created: "+cred.Name, nil)
+	auditMessage := "SMTP relay credential created: " + cred.Name
+	if connectionType == smtprelay.ConnectionTypePublic {
+		auditMessage += " (public)"
+	}
+	h.audit.LogCtx(c, "smtprelay.created", auditMessage, nil)
 
 	return created(c, okapi.M{
 		"id":         cred.ID,
 		"name":       cred.Name,
 		"username":   username,
 		"password":   password,
-		"host":       h.cfg.SMTPRelayHostname,
+		"host":       host,
 		"port":       h.cfg.SMTPRelayPort,
 		"encryption": h.cfg.SMTPRelayTLSMode,
 		"created_at": cred.CreatedAt,

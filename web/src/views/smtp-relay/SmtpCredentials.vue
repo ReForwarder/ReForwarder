@@ -29,6 +29,7 @@ const showCreateModal = ref(false)
 const newCredentialName = ref('')
 const newCredentialIPs = ref('')
 const creating = ref(false)
+const newConnectionType = ref<'internal' | 'public'>('internal')
 const newDomainScope = ref<'single' | 'multiple'>('multiple')
 const newDomainId = ref<string | null>(null)
 const newUsername = ref('')
@@ -45,6 +46,9 @@ const editForm = ref({ name: '', username: '' })
 const saving = ref(false)
 
 const verifiedDomains = computed(() => domains.value.filter(d => d.ownership_verified))
+// The Public entry point only exists when the operator configured a public SMTP
+// hostname; the server would refuse it with 400 otherwise.
+const publicRelayAvailable = computed(() => !!appInfo.value?.features?.relay_public_available)
 const newUsernameInvalid = computed(() => newUsername.value.trim() !== '' && !USERNAME_RE.test(newUsername.value.trim()))
 const editUsernameInvalid = computed(() => editForm.value.username.trim() !== '' && !USERNAME_RE.test(editForm.value.username.trim()))
 
@@ -66,10 +70,12 @@ const { pageable, goToPage } = usePagination(async (page) => {
   }
 })
 
-// The domain scope only matters at create time, so the verified domains are
-// fetched once per open of the create modal and cached until the next open.
+// The domain scope and connection type only matter at create time, so the
+// verified domains are fetched once per open of the create modal and cached
+// until the next open.
 async function openCreateModal() {
   showCreateModal.value = true
+  newConnectionType.value = 'internal'
   domains.value = []
   domainsLoading.value = true
   try {
@@ -96,6 +102,7 @@ async function createCredential() {
     if (newUsername.value.trim()) payload.username = newUsername.value.trim()
     if (allowedIPs.length > 0) payload.allowed_ips = allowedIPs
     payload.domain_scope = newDomainScope.value
+    payload.connection_type = newConnectionType.value
     if (newDomainScope.value === 'single' && newDomainId.value) payload.domain = newDomainId.value
     const res = await smtpRelayApi.create(payload)
     createdCredential.value = res.data.data
@@ -103,6 +110,7 @@ async function createCredential() {
     newCredentialName.value = ''
     newUsername.value = ''
     newCredentialIPs.value = ''
+    newConnectionType.value = 'internal'
     newDomainScope.value = 'multiple'
     newDomainId.value = null
     showCredentialModal.value = true
@@ -266,7 +274,12 @@ onMounted(() => {
             </thead>
             <tbody>
               <tr v-for="cred in credentials" :key="cred.id">
-                <td>{{ cred.name }}</td>
+                <td>
+                  {{ cred.name }}
+                  <small
+                    style="font-size: 12px; color: var(--text-muted); display: block; margin-top: 2px"
+                  >{{ cred.connection_type === 'public' ? 'Public' : 'Internal' }}</small>
+                </td>
                 <td>
                   <code>{{ cred.username }}</code>
                   <small
@@ -326,6 +339,32 @@ onMounted(() => {
           <h3>Create SMTP Credential</h3>
         </div>
         <div class="modal-body">
+          <div class="form-group">
+            <label class="form-label">Connection type</label>
+            <div class="cred-conn-cards">
+              <label class="cred-conn-card" :class="{ 'cred-conn-card-checked': newConnectionType === 'internal' }">
+                <input type="radio" name="conn-type" value="internal" v-model="newConnectionType" />
+                <span class="cred-conn-text">
+                  <strong>Internal</strong>
+                  <small>For private networks, internal services, or Docker networks where internal hostnames resolve.</small>
+                </span>
+              </label>
+              <label
+                class="cred-conn-card"
+                :class="{
+                  'cred-conn-card-checked': newConnectionType === 'public',
+                  'cred-conn-card-disabled': !publicRelayAvailable,
+                }"
+              >
+                <input type="radio" name="conn-type" value="public" v-model="newConnectionType" :disabled="!publicRelayAvailable" />
+                <span class="cred-conn-text">
+                  <strong>Public</strong>
+                  <small>For external apps, servers, websites, or mail clients connecting over the Internet.</small>
+                </span>
+              </label>
+            </div>
+            <small v-if="!publicRelayAvailable" class="cred-conn-unavailable">Public SMTP endpoint is not configured on this server.</small>
+          </div>
           <div class="form-group">
             <label class="form-label">How many domains do you need email users for?</label>
             <div class="cred-scope-toggle">
@@ -520,5 +559,76 @@ td code {
 
 .cred-scope-option input {
   cursor: pointer;
+}
+
+/* Connection-type radio cards: Internal (private networks) vs Public (Internet
+   entry point). Card-styled variant of the cred-scope-toggle idiom; the radio
+   itself stays visible and focusable — selection is mirrored onto the card. */
+.cred-conn-cards {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cred-conn-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 220px;
+  padding: 10px 12px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.cred-conn-card input {
+  margin-top: 2px;
+  cursor: pointer;
+  accent-color: var(--primary-500);
+}
+
+.cred-conn-card:focus-within {
+  border-color: var(--primary-500);
+}
+
+.cred-conn-text {
+  display: block;
+  min-width: 0;
+}
+
+.cred-conn-text strong {
+  display: block;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.cred-conn-text small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.cred-conn-card-checked {
+  border-color: var(--primary-500);
+  background: var(--primary-50);
+}
+
+.cred-conn-card-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cred-conn-card-disabled input {
+  cursor: not-allowed;
+}
+
+.cred-conn-unavailable {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 </style>

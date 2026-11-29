@@ -39,10 +39,17 @@ type SMTPCredential struct {
 	DomainScope string `json:"domain_scope" gorm:"not null;default:multiple"`
 	// Domain is the single allowed sender domain when DomainScope=single;
 	// empty otherwise. Enforced on both listeners (MSA + relay), fail-closed.
-	Domain     string     `json:"domain" gorm:""`
-	Revoked    bool       `json:"revoked" gorm:"default:false"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastUsedAt *time.Time `json:"last_used_at"`
+	// ConnectionType is display metadata for the dashboard: which SMTP
+	// hostname to show the creator ("internal" = the server's internal relay
+	// hostname, "public" = the public endpoint). It is fixed at creation and
+	// carries no authentication weight — the same credential authenticates on
+	// either hostname. Existing rows backfill to "internal" (the pre-existing
+	// displayed-host behavior) via ADD COLUMN DEFAULT.
+	ConnectionType string     `json:"connection_type" gorm:"not null;default:internal"`
+	Domain         string     `json:"domain" gorm:""`
+	Revoked        bool       `json:"revoked" gorm:"default:false"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastUsedAt     *time.Time `json:"last_used_at"`
 
 	User User `json:"-" gorm:"foreignKey:UserID"`
 }

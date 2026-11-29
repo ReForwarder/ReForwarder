@@ -42,7 +42,11 @@ type AppFeatures struct {
 	MessagesEnabled bool `json:"messages_enabled" example:"false"`
 	InboundEnabled  bool `json:"inbound_enabled" example:"false"`
 	RelayEnabled    bool `json:"relay_enabled" example:"false"`
-	MetricsEnabled  bool `json:"metrics_enabled" example:"false"`
+	// RelayPublicAvailable reports whether the install advertises a public
+	// SMTP relay endpoint (relay on AND POSTA_SMTP_RELAY_PUBLIC_HOSTNAME set):
+	// the dashboard only offers the "public" connection type when this is true.
+	RelayPublicAvailable bool `json:"relay_public_available" example:"false"`
+	MetricsEnabled       bool `json:"metrics_enabled" example:"false"`
 }
 
 func Info(c *okapi.Context) error {
@@ -53,10 +57,11 @@ func Info(c *okapi.Context) error {
 		CommitID:    config.CommitID,
 		OpenAPIDocs: cfg.OpenAPIDocs,
 		Features: AppFeatures{
-			MessagesEnabled: cfg.MessagesEnabled,
-			InboundEnabled:  cfg.InboundEnabled,
-			RelayEnabled:    cfg.SMTPRelayEnabled,
-			MetricsEnabled:  cfg.MetricsEnabled,
+			MessagesEnabled:      cfg.MessagesEnabled,
+			InboundEnabled:       cfg.InboundEnabled,
+			RelayEnabled:         cfg.SMTPRelayEnabled,
+			RelayPublicAvailable: cfg.SMTPRelayEnabled && cfg.SMTPRelayPublicHostname != "",
+			MetricsEnabled:       cfg.MetricsEnabled,
 		},
 	})
 }

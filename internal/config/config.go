@@ -314,6 +314,13 @@ type Config struct {
 	SMTPRelayRateLimit      int
 	SMTPRelayRateWindow     int
 
+	// SMTPRelayPublicHostname is the externally reachable SMTP relay hostname
+	// advertised to relay-credential creators ("public" connection type). Empty
+	// means the install has no public relay endpoint: the dashboard must not
+	// advertise one and public-typed credentials are refused at create time.
+	// Display metadata only — authentication is identical on either hostname.
+	SMTPRelayPublicHostname string
+
 	// SMTPDialTimeoutSecs bounds the TCP/TLS dial to an outgoing relay and
 	// scales the overall send-session deadline (see email.SetDialTimeout).
 	// A stalled relay must fail within this budget so the worker slot frees up
@@ -891,6 +898,9 @@ func New() *Config {
 		SMTPRelayMaxMessageSize: int64(goutils.EnvInt("POSTA_SMTP_RELAY_MAX_MESSAGE_SIZE", 26214400)),
 		SMTPRelayRateLimit:      goutils.EnvInt("POSTA_SMTP_RELAY_RATE_LIMIT", 60),
 		SMTPRelayRateWindow:     goutils.EnvInt("POSTA_SMTP_RELAY_RATE_WINDOW", 60),
+		// Display hostname for the public relay endpoint: trimmed and lowercased
+		// at load so it compares/renders consistently; empty stays empty.
+		SMTPRelayPublicHostname: strings.ToLower(strings.TrimSpace(goutils.Env("POSTA_SMTP_RELAY_PUBLIC_HOSTNAME", ""))),
 
 		SMTPDialTimeoutSecs: goutils.EnvInt("POSTA_SMTP_DIAL_TIMEOUT_SECS", 15),
 

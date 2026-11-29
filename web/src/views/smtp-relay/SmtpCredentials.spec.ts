@@ -54,6 +54,7 @@ const credRow = {
   allowed_ips: ['192.168.1.1'],
   domain_scope: 'multiple',
   domain: null,
+  connection_type: 'internal',
   created_at: '2026-01-01T00:00:00Z',
   last_used_at: null,
 }
@@ -66,6 +67,7 @@ const revokedRow = {
   revoked: true,
   domain_scope: 'single',
   domain: 'example.dev',
+  connection_type: 'public',
 }
 
 const createdResponse = {
@@ -135,7 +137,17 @@ beforeEach(() => {
   smtpRelayApi.create.mockResolvedValue({ data: { success: true, data: createdResponse } })
   smtpRelayApi.update.mockResolvedValue({ data: { success: true, data: credRow } })
   domainsApi.list.mockResolvedValue(paginated([verifiedDomain, unverifiedDomain]))
-  infoGet.mockResolvedValue({ data: { success: true, data: { openapi_docs: false } } })
+  // Default info payload: the features object exists but carries no public-relay
+  // flag, so the Public connection card renders disabled (undefined branch).
+  infoGet.mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        openapi_docs: false,
+        features: { messages_enabled: false, inbound_enabled: false, relay_enabled: true, metrics_enabled: false },
+      },
+    },
+  })
 })
 
 describe('SMTP credential create wizard', () => {
@@ -154,7 +166,8 @@ describe('SMTP credential create wizard', () => {
   it('reveals a domain select with only verified domains when Single is chosen', async () => {
     const wrapper = await mountAndOpenCreate()
 
-    const radios = wrapper.findAll('input[type="radio"]')
+    // Two scope radios (the two connection-type radios sit above them).
+    const radios = wrapper.findAll('.cred-scope-toggle input[type="radio"]')
     expect(radios.length).toBe(2)
     await radios[1]!.setValue(true)
     await flushPromises()
@@ -170,7 +183,7 @@ describe('SMTP credential create wizard', () => {
   it('keeps Create disabled until a domain is picked, then submits the single-scope payload', async () => {
     const wrapper = await mountAndOpenCreate()
 
-    await wrapper.findAll('input[type="radio"]')[1]!.setValue(true)
+    await wrapper.find('input[type="radio"][value="single"]').setValue(true)
     await wrapper.find('input[placeholder="e.g. Legacy App, Staging"]').setValue('Locked Sender')
     expect(createButton(wrapper).attributes('disabled')).toBeDefined()
 
@@ -181,7 +194,7 @@ describe('SMTP credential create wizard', () => {
     await flushPromises()
 
     expect(smtpRelayApi.create).toHaveBeenCalledTimes(1)
-    expect(smtpRelayApi.create).toHaveBeenCalledWith({ name: 'Locked Sender', domain_scope: 'single', domain: 'example.dev' })
+    expect(smtpRelayApi.create).toHaveBeenCalledWith({ name: 'Locked Sender', domain_scope: 'single', connection_type: 'internal', domain: 'example.dev' })
     // Two-phase flow: the create modal closes and the one-time credential modal opens.
     expect(wrapper.text()).toContain('SMTP Credential Created')
     expect(notify.success).toHaveBeenCalledWith('SMTP credential created')
@@ -194,7 +207,7 @@ describe('SMTP credential create wizard', () => {
     await createButton(wrapper).trigger('click')
     await flushPromises()
 
-    expect(smtpRelayApi.create).toHaveBeenCalledWith({ name: 'Broad Send', domain_scope: 'multiple' })
+    expect(smtpRelayApi.create).toHaveBeenCalledWith({ name: 'Broad Send', domain_scope: 'multiple', connection_type: 'internal' })
   })
 
   it('rejects an invalid custom username inline without calling the API', async () => {
@@ -214,7 +227,7 @@ describe('SMTP credential create wizard', () => {
     domainsApi.list.mockResolvedValue(paginated([unverifiedDomain]))
     const wrapper = await mountAndOpenCreate()
 
-    await wrapper.findAll('input[type="radio"]')[1]!.setValue(true)
+    await wrapper.find('input[type="radio"][value="single"]').setValue(true)
     await wrapper.find('input[placeholder="e.g. Legacy App, Staging"]').setValue('Locked Sender')
     await flushPromises()
 
@@ -228,13 +241,88 @@ describe('SMTP credential create wizard', () => {
     const wrapper = await mountAndOpenCreate()
 
     expect(notify.error).toHaveBeenCalledWith('Failed to load domains')
-    await wrapper.findAll('input[type="radio"]')[1]!.setValue(true)
+    await wrapper.find('input[type="radio"][value="single"]').setValue(true)
     await wrapper.find('input[placeholder="e.g. Legacy App, Staging"]').setValue('Locked Sender')
     await flushPromises()
 
     expect(wrapper.find('select').findAll('option').length).toBe(1)
     expect(createButton(wrapper).attributes('disabled')).toBeDefined()
     expect(smtpRelayApi.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('SMTP credential connection type', () => {
+  it('defaults the create modal to Internal with both connection-type cards shown', async () => {
+    const wrapper = await mountAndOpenCreate()
+
+    const text = wrapper.text()
+    expect(text).toContain('Connection type')
+    expect(text).toContain('For private networks, internal services, or Docker networks where internal hostnames resolve.')
+    expect(text).toContain('For external apps, servers, websites, or mail clients connecting over the Internet.')
+
+    const internal = wrapper.find('input[name="conn-type"][value="internal"]')
+    const publicRadio = wrapper.find('input[name="conn-type"][value="public"]')
+    expect((internal.element as HTMLInputElement).checked).toBe(true)
+    expect((publicRadio.element as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('disables the Public card with a not-configured note when relay_public_available is false or absent', async () => {
+    for (const features of [{ relay_public_available: false }, {}]) {
+      infoGet.mockResolvedValue({ data: { success: true, data: { openapi_docs: false, features } } })
+      const wrapper = await mountAndOpenCreate()
+
+      expect(wrapper.text()).toContain('Public SMTP endpoint is not configured on this server.')
+      const publicRadio = wrapper.find('input[name="conn-type"][value="public"]')
+      expect(publicRadio.attributes('disabled')).toBeDefined()
+      expect(wrapper.find('.cred-conn-card-disabled').exists()).toBe(true)
+      // Internal stays selectable, and the Public card is rendered muted, not hidden.
+      expect(wrapper.find('input[name="conn-type"][value="internal"]').attributes('disabled')).toBeUndefined()
+      expect(wrapper.text()).toContain('Public')
+      wrapper.unmount()
+    }
+  })
+
+  it('allows Public when relay_public_available is true and submits connection_type public', async () => {
+    infoGet.mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          openapi_docs: false,
+          features: { messages_enabled: false, inbound_enabled: false, relay_enabled: true, metrics_enabled: false, relay_public_available: true },
+        },
+      },
+    })
+    const wrapper = await mountAndOpenCreate()
+
+    const publicRadio = wrapper.find('input[name="conn-type"][value="public"]')
+    expect(publicRadio.attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('Public SMTP endpoint is not configured on this server.')
+
+    await publicRadio.setValue(true)
+    await wrapper.find('input[placeholder="e.g. Legacy App, Staging"]').setValue('Internet Sender')
+    await createButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(smtpRelayApi.create).toHaveBeenCalledWith({ name: 'Internet Sender', domain_scope: 'multiple', connection_type: 'public' })
+    expect(notify.success).toHaveBeenCalledWith('SMTP credential created')
+  })
+
+  it('submits connection_type internal when the default selection is kept', async () => {
+    const wrapper = await mountAndOpenCreate()
+
+    await wrapper.find('input[placeholder="e.g. Legacy App, Staging"]').setValue('Internal Sender')
+    await createButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(smtpRelayApi.create).toHaveBeenCalledWith({ name: 'Internal Sender', domain_scope: 'multiple', connection_type: 'internal' })
+  })
+
+  it('renders rows without connection_type as Internal', async () => {
+    smtpRelayApi.list.mockResolvedValue(paginated([{ ...credRow, connection_type: undefined }]))
+    const wrapper = await mountPage()
+
+    expect(wrapper.text()).toContain('Internal')
+    expect(wrapper.text()).not.toContain('Public')
   })
 })
 
@@ -247,6 +335,9 @@ describe('SMTP credential edit flow', () => {
     expect(wrapper.findAll('button').some(b => b.text() === 'Delete')).toBe(true)
     // The single-scope revoked row surfaces the domain it is locked to.
     expect(wrapper.text()).toContain('domain: example.dev')
+    // Each row names its connection type under the credential name.
+    expect(wrapper.text()).toContain('Internal')
+    expect(wrapper.text()).toContain('Public')
   })
 
   it('opens prefilled from the row', async () => {

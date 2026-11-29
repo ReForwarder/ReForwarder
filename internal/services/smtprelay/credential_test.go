@@ -29,6 +29,7 @@ import (
 	"github.com/goposta/posta/internal/models"
 	"github.com/goposta/posta/internal/storage"
 	"github.com/goposta/posta/internal/storage/repositories"
+	"gorm.io/gorm"
 )
 
 // New credentials must carry salted bcrypt digests: two hashes of the same
@@ -153,7 +154,7 @@ func newCredentialService(t *testing.T) *CredentialService {
 // the returned value and on the persisted credential.
 func TestGenerateCredentialCustomUsernameNormalized(t *testing.T) {
 	svc := newCredentialService(t)
-	username, password, cred, err := svc.GenerateCredentialWithOpts(7, 3, "CI", nil, "  MyApp.User  ", "", "")
+	username, password, cred, err := svc.GenerateCredentialWithOpts(7, 3, "CI", nil, "  MyApp.User  ", "", "", "")
 	if err != nil {
 		t.Fatalf("GenerateCredentialWithOpts() error = %v", err)
 	}
@@ -180,7 +181,7 @@ func TestGenerateCredentialCustomUsernameInvalid(t *testing.T) {
 		"ünicode",               // non-ASCII
 		strings.Repeat("a", 65), // too long (65 > 64)
 	} {
-		_, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, name, "", "")
+		_, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, name, "", "", "")
 		if !errors.Is(err, ErrInvalidUsername) {
 			t.Errorf("GenerateCredentialWithOpts(username=%q) error = %v, want ErrInvalidUsername", name, err)
 		}
@@ -191,10 +192,10 @@ func TestGenerateCredentialCustomUsernameInvalid(t *testing.T) {
 // ErrUsernameTaken, even from a different user.
 func TestGenerateCredentialCustomUsernameTaken(t *testing.T) {
 	svc := newCredentialService(t)
-	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "first", nil, "taken.user", "", ""); err != nil {
+	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "first", nil, "taken.user", "", "", ""); err != nil {
 		t.Fatalf("first create: %v", err)
 	}
-	_, _, _, err := svc.GenerateCredentialWithOpts(8, 3, "second", nil, "Taken.User", "", "")
+	_, _, _, err := svc.GenerateCredentialWithOpts(8, 3, "second", nil, "Taken.User", "", "", "")
 	if !errors.Is(err, ErrUsernameTaken) {
 		t.Fatalf("duplicate username error = %v, want ErrUsernameTaken", err)
 	}
@@ -234,14 +235,14 @@ func TestGenerateCredentialAutoUsernameUnchanged(t *testing.T) {
 func TestGenerateCredentialDomainScope(t *testing.T) {
 	svc := newCredentialService(t)
 
-	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, "", "both", ""); !errors.Is(err, ErrInvalidDomainScope) {
+	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, "", "both", "", ""); !errors.Is(err, ErrInvalidDomainScope) {
 		t.Fatalf("bad scope error = %v, want ErrInvalidDomainScope", err)
 	}
-	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, "", "single", "   "); !errors.Is(err, ErrDomainRequired) {
+	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, "", "single", "   ", ""); !errors.Is(err, ErrDomainRequired) {
 		t.Fatalf("single-without-domain error = %v, want ErrDomainRequired", err)
 	}
 
-	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "multi", nil, "", DomainScopeMultiple, "Example.COM")
+	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "multi", nil, "", DomainScopeMultiple, "Example.COM", "")
 	if err != nil {
 		t.Fatalf("multiple-scope create: %v", err)
 	}
@@ -249,7 +250,7 @@ func TestGenerateCredentialDomainScope(t *testing.T) {
 		t.Errorf("multiple scope = (%q, %q), want (%q, \"\")", cred.DomainScope, cred.Domain, DomainScopeMultiple)
 	}
 
-	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "default", nil, "", "", "")
+	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "default", nil, "", "", "", "")
 	if err != nil {
 		t.Fatalf("empty-scope create: %v", err)
 	}
@@ -257,7 +258,7 @@ func TestGenerateCredentialDomainScope(t *testing.T) {
 		t.Errorf("empty scope = (%q, %q), want (%q, \"\")", cred.DomainScope, cred.Domain, DomainScopeMultiple)
 	}
 
-	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "single", nil, "", DomainScopeSingle, " Example.COM ")
+	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "single", nil, "", DomainScopeSingle, " Example.COM ", "")
 	if err != nil {
 		t.Fatalf("single-scope create: %v", err)
 	}
@@ -271,11 +272,11 @@ func TestGenerateCredentialDomainScope(t *testing.T) {
 // username is allowed; revoked credentials refuse edits.
 func TestUpdateIdentity(t *testing.T) {
 	svc := newCredentialService(t)
-	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "Old Name", nil, "old.user", "", "")
+	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "Old Name", nil, "old.user", "", "", "")
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	_, _, other, err := svc.GenerateCredentialWithOpts(7, 3, "Other", nil, "other.user", "", "")
+	_, _, other, err := svc.GenerateCredentialWithOpts(7, 3, "Other", nil, "other.user", "", "", "")
 	if err != nil {
 		t.Fatalf("create other: %v", err)
 	}
@@ -350,5 +351,85 @@ func TestIsDuplicateKeyError(t *testing.T) {
 	}
 	if isDuplicateKeyError(nil) {
 		t.Error("nil misclassified as duplicate key")
+	}
+}
+
+// ---------- per-credential connection type ----------
+
+// normalizeConnectionType: "" defaults to "internal"; the two valid values
+// pass through after trimming and lowercasing; anything else is refused with
+// the ErrInvalidConnectionType sentinel.
+func TestNormalizeConnectionType(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"", ConnectionTypeInternal},
+		{"internal", ConnectionTypeInternal},
+		{"  INTERNAL  ", ConnectionTypeInternal},
+		{"Public", ConnectionTypePublic},
+		{"\tPuBlIc\n", ConnectionTypePublic},
+	} {
+		got, err := normalizeConnectionType(tc.in)
+		if err != nil {
+			t.Errorf("normalizeConnectionType(%q) error = %v, want nil", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("normalizeConnectionType(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	for _, in := range []string{"both", "pu blic", "unknown", "internal2"} {
+		if _, err := normalizeConnectionType(in); !errors.Is(err, ErrInvalidConnectionType) {
+			t.Errorf("normalizeConnectionType(%q) error = %v, want ErrInvalidConnectionType", in, err)
+		}
+	}
+}
+
+// GenerateCredentialWithOpts persists the normalized connection type; the
+// empty value defaults to internal.
+func TestGenerateCredentialConnectionType(t *testing.T) {
+	svc := newCredentialService(t)
+
+	// Empty → internal, both in memory and persisted.
+	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "default", nil, "conn.default", "", "", "")
+	if err != nil {
+		t.Fatalf("empty connection_type create: %v", err)
+	}
+	if cred.ConnectionType != ConnectionTypeInternal {
+		t.Fatalf("empty connection_type = %q, want %q", cred.ConnectionType, ConnectionTypeInternal)
+	}
+	stored, ferr := svc.repo.FindByID(cred.ID)
+	if ferr != nil {
+		t.Fatalf("reload: %v", ferr)
+	}
+	if stored.ConnectionType != ConnectionTypeInternal {
+		t.Fatalf("persisted empty connection_type = %q, want %q", stored.ConnectionType, ConnectionTypeInternal)
+	}
+
+	// Explicit values (any case) are normalized and stored.
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"internal", ConnectionTypeInternal},
+		{"  PUBLIC  ", ConnectionTypePublic},
+	} {
+		_, _, c, err := svc.GenerateCredentialWithOpts(7, 3, "typed", nil, "conn."+strings.ToLower(tc.want)+"."+strings.ReplaceAll(tc.in, " ", ""), "", "", tc.in)
+		if err != nil {
+			t.Fatalf("connection_type %q create: %v", tc.in, err)
+		}
+		if c.ConnectionType != tc.want {
+			t.Errorf("connection_type %q stored = %q, want %q", tc.in, c.ConnectionType, tc.want)
+		}
+	}
+
+	// An invalid value is refused before anything is created.
+	_, _, _, err = svc.GenerateCredentialWithOpts(7, 3, "bad", nil, "conn.bad", "", "", "both")
+	if !errors.Is(err, ErrInvalidConnectionType) {
+		t.Fatalf("invalid connection_type error = %v, want ErrInvalidConnectionType", err)
+	}
+	if _, ferr := svc.repo.FindByUsername("conn.bad"); !errors.Is(ferr, gorm.ErrRecordNotFound) {
+		t.Errorf("invalid connection_type still created a row: %v", ferr)
 	}
 }

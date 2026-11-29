@@ -10,6 +10,8 @@ export interface AppInfoFeatures {
   relay_enabled: boolean
   /** POSTA_METRICS_ENABLED — /metrics scrape endpoint. */
   metrics_enabled: boolean
+  /** True only when the relay is enabled AND a public SMTP hostname is configured. Optional so older responses type-check. */
+  relay_public_available?: boolean
 }
 
 export interface AppInfo {

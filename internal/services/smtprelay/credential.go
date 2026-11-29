@@ -47,15 +47,26 @@ const (
 	DomainScopeSingle   = "single"
 )
 
+// Per-credential connection type: which SMTP hostname the dashboard displays
+// for the credential. "internal" (default) shows the server's internal relay
+// hostname, "public" the public endpoint. Display metadata only — the same
+// credential authenticates on either hostname, so no auth behavior depends
+// on it.
+const (
+	ConnectionTypeInternal = "internal"
+	ConnectionTypePublic   = "public"
+)
+
 // Sentinel errors the HTTP handler maps to status codes: ErrUsernameTaken →
 // 409; the remaining ones → 400.
 var (
-	ErrUsernameTaken      = errors.New("username already taken")
-	ErrCredentialRevoked  = errors.New("revoked credentials cannot be edited")
-	ErrInvalidUsername    = errors.New("invalid username")
-	ErrInvalidName        = errors.New("invalid name")
-	ErrInvalidDomainScope = errors.New("invalid domain_scope")
-	ErrDomainRequired     = errors.New("a domain is required when domain_scope is single")
+	ErrUsernameTaken         = errors.New("username already taken")
+	ErrCredentialRevoked     = errors.New("revoked credentials cannot be edited")
+	ErrInvalidUsername       = errors.New("invalid username")
+	ErrInvalidName           = errors.New("invalid name")
+	ErrInvalidDomainScope    = errors.New("invalid domain_scope")
+	ErrDomainRequired        = errors.New("a domain is required when domain_scope is single")
+	ErrInvalidConnectionType = errors.New("invalid connection_type")
 )
 
 // usernameRegexp pins the custom-username shape: 3-64 characters of
@@ -106,19 +117,40 @@ func normalizeDomainScope(domainScope, domain string) (string, string, error) {
 	}
 }
 
+// normalizeConnectionType validates a create-time connection type: "" defaults
+// to "internal" (today's displayed-host behavior); "internal"/"public" pass
+// through after trimming and lowercasing; anything else is refused with
+// ErrInvalidConnectionType.
+func normalizeConnectionType(s string) (string, error) {
+	switch t := strings.ToLower(strings.TrimSpace(s)); t {
+	case "":
+		return ConnectionTypeInternal, nil
+	case ConnectionTypeInternal, ConnectionTypePublic:
+		return t, nil
+	default:
+		return "", fmt.Errorf("%w: %q (use \"\", \"internal\" or \"public\")", ErrInvalidConnectionType, s)
+	}
+}
+
 // GenerateCredential keeps the pre-scope signature: the username is generated
-// ("smtp_" + 16 hex chars) and the credential is unrestricted ("multiple").
+// ("smtp_" + 16 hex chars), the credential is unrestricted ("multiple") and
+// carries the default internal connection type.
 func (s *CredentialService) GenerateCredential(userID, workspaceID uint, name string, allowedIPs []string) (username, password string, cred *models.SMTPCredential, err error) {
-	return s.GenerateCredentialWithOpts(userID, workspaceID, name, allowedIPs, "", "", "")
+	return s.GenerateCredentialWithOpts(userID, workspaceID, name, allowedIPs, "", "", "", "")
 }
 
 // GenerateCredentialWithOpts creates a credential with an optional custom
-// username and an optional per-credential domain scope. An empty username
-// falls back to the generated "smtp_<16 hex>" path; a custom one is
-// normalized, validated and pre-checked for uniqueness (the uniqueIndex on
-// the column stays the last line of defense, mapped to ErrUsernameTaken).
-func (s *CredentialService) GenerateCredentialWithOpts(userID, workspaceID uint, name string, allowedIPs []string, username, domainScope, domain string) (string, string, *models.SMTPCredential, error) {
+// username, an optional per-credential domain scope and an optional
+// connection type ("" → internal). An empty username falls back to the
+// generated "smtp_<16 hex>" path; a custom one is normalized, validated and
+// pre-checked for uniqueness (the uniqueIndex on the column stays the last
+// line of defense, mapped to ErrUsernameTaken).
+func (s *CredentialService) GenerateCredentialWithOpts(userID, workspaceID uint, name string, allowedIPs []string, username, domainScope, domain, connectionType string) (string, string, *models.SMTPCredential, error) {
 	scope, scopedDomain, err := normalizeDomainScope(domainScope, domain)
+	if err != nil {
+		return "", "", nil, err
+	}
+	connType, err := normalizeConnectionType(connectionType)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -153,14 +185,15 @@ func (s *CredentialService) GenerateCredentialWithOpts(userID, workspaceID uint,
 	}
 
 	cred := &models.SMTPCredential{
-		WorkspaceID:  workspaceID,
-		UserID:       userID,
-		Name:         name,
-		Username:     username,
-		PasswordHash: hash,
-		AllowedIPs:   allowedIPs,
-		DomainScope:  scope,
-		Domain:       scopedDomain,
+		WorkspaceID:    workspaceID,
+		UserID:         userID,
+		Name:           name,
+		Username:       username,
+		PasswordHash:   hash,
+		AllowedIPs:     allowedIPs,
+		DomainScope:    scope,
+		Domain:         scopedDomain,
+		ConnectionType: connType,
 	}
 
 	if err = s.repo.Create(cred); err != nil {

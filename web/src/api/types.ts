@@ -306,6 +306,8 @@ export interface SMTPCredential {
   allowed_ips: string[] | null
   domain_scope: 'single' | 'multiple'
   domain: string | null
+  /** Fixed at creation: internal hostname vs public FQDN relay entry point. */
+  connection_type: 'internal' | 'public'
   created_at: string
   last_used_at: string | null
 }
@@ -316,6 +318,8 @@ export interface SMTPCredentialCreateInput {
   allowed_ips?: string[]
   domain_scope?: 'single' | 'multiple'
   domain?: string
+  /** Default 'internal'; the server refuses 'public' with 400 when no public endpoint is configured. */
+  connection_type?: 'internal' | 'public'
 }
 
 export interface SMTPCredentialCreateResponse {
