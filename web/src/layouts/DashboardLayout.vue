@@ -757,7 +757,10 @@ function getIcon(name: string): string {
       </main>
       <footer class="main-footer">
         <div class="footer-left">
-          <span>&copy; {{ new Date().getFullYear() }} Jonas Kaninda</span>
+          <span>
+            &copy; {{ new Date().getFullYear() }}
+            <a href="https://builtbyidk.dev" target="_blank" rel="noopener noreferrer">built by idk dev</a>
+          </span>
           <span v-if="appInfo" class="footer-version"
             :title="appInfo.commit_id && appInfo.commit_id !== 'unknown' ? `Commit: ${appInfo.commit_id}` : ''">
             v{{ appInfo.version }}<template v-if="appInfo.commit_id && appInfo.commit_id !== 'unknown'">

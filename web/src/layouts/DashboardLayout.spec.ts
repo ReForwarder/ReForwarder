@@ -161,6 +161,12 @@ describe('DashboardLayout footer', () => {
     expect(link.attributes('href')).toBe('https://github.com/ReForwarder/ReForwarder')
     expect(link.text()).toContain('ReForwarder/ReForwarder')
 
+    // Credit: "built by idk dev" → builtbyidk.dev; the old credit name is gone.
+    const credit = wrapper.find('.footer-left a[href="https://builtbyidk.dev"]')
+    expect(credit.exists()).toBe(true)
+    expect(credit.text()).toBe('built by idk dev')
+    expect(wrapper.text()).not.toContain('Jonas Kaninda')
+
     const version = wrapper.find('.footer-version')
     expect(version.text()).toContain('v1.0.0')
     expect(version.text()).toContain('(abc1234)')
