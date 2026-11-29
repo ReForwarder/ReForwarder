@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -49,6 +50,10 @@ const (
 	// httpTimeout bounds the whole exchange. A hung GitHub must never wedge cron.
 	httpTimeout = 15 * time.Second
 )
+
+// reDescribeDevBuild matches a git-describe prerelease suffix ("-1-gd7cae45",
+// optionally followed by "-dirty"): <n> commits past a tag, then "g" plus hex.
+var reDescribeDevBuild = regexp.MustCompile(`-\d+-g[0-9a-fA-F]{6,}`)
 
 // Release is the subset of GitHub's release object we rely on.
 type Release struct {
@@ -93,7 +98,8 @@ func (s *Service) Enabled() bool { return s.enabled && normalize(s.version) != "
 // normalize turns a baked version into a semver string x/mod accepts. Builds
 // stamp the tag as-is (e.g. "v0.12.0"), but accept a bare "0.12.0" too so a
 // differently-built image still compares. Returns "" when the value is not a
-// version at all — "dev", "unknown", or a commit sha.
+// version at all — "dev", "unknown", a commit sha, or a git-describe build
+// past a tag.
 func normalize(v string) string {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -103,6 +109,13 @@ func normalize(v string) string {
 		v = "v" + v
 	}
 	if !semver.IsValid(v) {
+		return ""
+	}
+	// git describe output for a build committed after a tag ("v0.1.2-1-gd7cae45",
+	// optionally "-dirty") parses as valid semver — with the tag itself as the
+	// newer "release". Such a build is an untagged dev build: it must never
+	// compare against real tags or it would be offered its own tag as an update.
+	if reDescribeDevBuild.MatchString(v) {
 		return ""
 	}
 	return v

@@ -27,11 +27,14 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Login to DockerHub
+      # GHCR needs no repository secrets: GITHUB_TOKEN + the packages:write
+      # permission above is the whole auth story.
+      - name: Login to GHCR
         uses: docker/login-action@v4
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Resolve version and channel
         run: |
@@ -60,7 +63,7 @@ jobs:
             BUILD_DATE=${{ env.BUILD_TIME }}
             COMMIT=${{ github.sha }}
           tags: |
-            ${{ vars.BUILDKIT_IMAGE }}:${{ env.VERSION }}
-            ${{ vars.BUILDKIT_IMAGE }}:${{ env.CHANNEL_TAG }}
+            ghcr.io/reforwarder/reforwarder:${{ env.VERSION }}
+            ghcr.io/reforwarder/reforwarder:${{ env.CHANNEL_TAG }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

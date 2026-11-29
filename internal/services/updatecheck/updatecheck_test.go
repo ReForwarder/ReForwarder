@@ -120,6 +120,26 @@ func TestIsNewerRejectsOlderAndEqual(t *testing.T) {
 	}
 }
 
+// A build committed after a tag describes as "v0.1.2-1-gd7cae45" — valid
+// semver whose "newest release" would be its own tag. Such builds are dev
+// builds and must never compare; the tag itself stays comparable.
+func TestNormalizeRejectsUntaggedDescribeBuilds(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"v0.1.2", "v0.1.2"},
+		{"0.1.2", "v0.1.2"},
+		{"v0.1.2-1-gd7cae45", ""},
+		{"v0.1.2-12-gd7cae45", ""},
+		{"v0.1.2-1-gd7cae45-dirty", ""},
+		{"dev", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := normalize(tc.in); got != tc.want {
+			t.Errorf("normalize(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 // The release check must poll THIS project's releases, not any other
 // repository's: a wrong path would silently notify about releases that have
 // nothing to do with this build. fetch() never touches the DB, so this runs
