@@ -785,7 +785,7 @@ function getIcon(name: string): string {
         <div class="footer-left">
           <span>
             &copy; {{ new Date().getFullYear() }}
-            <a href="https://builtbyidk.dev" target="_blank" rel="noopener noreferrer">built by idk dev</a>
+            <a href="https://builtbyidk.dev" target="_blank" rel="noopener noreferrer" class="footer-credit">built by idk dev</a>
           </span>
           <span v-if="appInfo" class="footer-version" :title="commitSuffix ? `Commit: ${appInfo.commit_id}` : ''">
             v{{ appInfo.version }}<template v-if="commitSuffix"> ({{ commitSuffix }})</template>
@@ -1621,6 +1621,13 @@ function getIcon(name: string): string {
 
 .main-footer a:hover {
   color: var(--text-primary);
+}
+
+/* The credit link keeps a persistent underline so it reads as a link at a
+   glance; scoped above the bare `.main-footer a` reset. */
+.main-footer .footer-credit {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .footer-version {
