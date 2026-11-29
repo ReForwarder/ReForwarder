@@ -5,10 +5,19 @@ BUILD_DIR := bin
 UI_DIR := web
 # Where `go build` picks the dashboard up for embedding (see internal/web).
 EMBED_UI_DIR := internal/web/dist
-# git describe, with the tag's leading "v" stripped: the dashboard footer
-# prepends "v" itself and the release check re-adds it (empty describe → dev).
+# Display identity = the RELEASE this build belongs to: the newest tag
+# reachable from HEAD and that tag's own commit, so the footer reads
+# "v0.1.2 (05c35fc)" down the whole release line instead of describe noise.
+# Before any tag exists, fall back to describe/HEAD. The footer prepends
+# "v" to VERSION; the release check re-adds it.
+RELEASE_TAG := $(shell git describe --tags --abbrev=0 2>/dev/null)
+ifneq ($(RELEASE_TAG),)
+VERSION ?= $(patsubst v%,%,$(RELEASE_TAG))
+COMMIT  ?= $(shell git rev-parse --short "$(RELEASE_TAG)^{commit}" 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+else
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed -e 's/^v//' -e 's/^$$/dev/')
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+endif
 LDFLAGS := -X github.com/goposta/posta/internal/config.Version=$(VERSION) -X github.com/goposta/posta/internal/config.CommitID=$(COMMIT)
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY) ./cmd/posta
