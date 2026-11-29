@@ -862,6 +862,27 @@ input[type="checkbox"]:checked::before {
   text-overflow: ellipsis;
   max-width: 260px;
 }
+/* The record head must not lose its controls: keep the fixed-width pieces
+   (chevron, label, badges, Check) intact and let the inline host absorb the
+   squeeze. */
+.dns-record-chevron,
+.dns-record-head .dns-label,
+.dns-record-head .dns-type-badge,
+.dns-record-head .dns-status,
+.dns-record-head .btn { flex-shrink: 0; }
+/* Narrow viewports: the domains table scrolls horizontally, so the card is
+   wider than the pane and anything pinned to its far edge sits off-screen.
+   Stack the head instead — labels on the first line, status + Check below,
+   both left-aligned and visible. */
+@media (max-width: 759px) {
+  .dns-record-head { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .dns-record-collapsed-host { max-width: 160px; }
+}
+/* Very small panes: cap the inline host harder so even the longest labels
+   keep the first head line inside the pane. */
+@media (max-width: 479px) {
+  .dns-record-collapsed-host { max-width: 90px; }
+}
 .dns-record .dns-label { font-size: 13px; font-weight: 600; color: var(--text-primary); }
 .dns-type-badge {
   display: inline-block;
