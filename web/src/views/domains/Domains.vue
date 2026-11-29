@@ -148,6 +148,39 @@ async function verifyDomain(domain: Domain) {
   }
 }
 
+// ---- Per-record card controls: collapse toggle + dedicated check button ----
+// The verify endpoint re-checks all four records at once; the per-card button
+// reports the result for its own record.
+const collapsedRecords = ref<Set<RecordKey>>(new Set())
+const checkingKey = ref<RecordKey | null>(null)
+
+function toggleRecordCollapsed(key: RecordKey) {
+  const next = new Set(collapsedRecords.value)
+  if (!next.delete(key)) next.add(key)
+  collapsedRecords.value = next
+}
+
+async function checkRecord(domain: Domain, key: RecordKey) {
+  if (checkingKey.value !== null) return
+  checkingKey.value = key
+  try {
+    await domainsApi.verify(domain.id)
+    const res = await domainsApi.get(domain.id)
+    dnsRecordsDomain.value = res.data.data
+    const d = res.data.data
+    const ok = key === 'verification' ? !!d.ownership_verified
+      : key === 'spf' ? !!d.spf_verified
+      : key === 'dkim' ? !!d.dkim_verified
+      : !!d.dmarc_verified
+    if (ok) notify.success(`${recordDescriptions[key].label} verified`)
+    else notify.info(`${recordDescriptions[key].label} not verified yet — DNS propagation can take up to 48h`)
+  } catch {
+    notify.error('Check failed')
+  } finally {
+    checkingKey.value = null
+  }
+}
+
 async function viewDnsRecords(domain: Domain) {
   if (expandedDomainId.value === domain.id) {
     expandedDomainId.value = null
@@ -155,6 +188,7 @@ async function viewDnsRecords(domain: Domain) {
     return
   }
   dnsLoading.value = true
+  collapsedRecords.value = new Set()
   expandedDomainId.value = domain.id
   signingFreshId.value = null
   loadSigningKeys(domain.id)
@@ -1363,47 +1397,66 @@ const { watchClickStart, confirmClickEnd } = useModalSafeClose(() => {
 
                       <div class="dns-record-list">
                         <div v-for="row in recordRows" :key="row.key" class="dns-record"
-                          :class="{ 'dns-record-highlight': row.key === 'verification', 'dns-record-verified': row.verified }">
-                          <div class="dns-record-head">
+                          :class="{ 'dns-record-highlight': row.key === 'verification', 'dns-record-verified': row.verified, 'dns-record-collapsed': collapsedRecords.has(row.key) }">
+                          <div class="dns-record-head" role="button" tabindex="0"
+                            :title="collapsedRecords.has(row.key) ? 'Expand' : 'Collapse'"
+                            @click="toggleRecordCollapsed(row.key)"
+                            @keydown.enter.prevent="toggleRecordCollapsed(row.key)"
+                            @keydown.space.prevent="toggleRecordCollapsed(row.key)">
                             <div class="dns-record-head-left">
+                              <span class="dns-record-chevron"
+                                :class="{ 'dns-record-chevron-open': !collapsedRecords.has(row.key) }"
+                                aria-hidden="true">&#9656;</span>
                               <span class="dns-label">{{ row.label }}</span>
                               <span class="dns-type-badge">{{ row.record.type }}</span>
+                              <code v-if="collapsedRecords.has(row.key)" class="dns-record-collapsed-host">{{
+                                hostDisplay(row.record.host) }}</code>
                             </div>
-                            <span v-if="row.verified" class="dns-status dns-status-ok">
-                              &#10003; Verified
-                            </span>
-                            <span v-else class="dns-status dns-status-pending">
-                              &#9679; Pending
-                            </span>
-                          </div>
-                          <p class="dns-record-desc">{{ row.description }}</p>
-
-                          <div class="dns-field">
-                            <div class="dns-field-label">Host / Name</div>
-                            <div class="dns-field-row">
-                              <code class="dns-field-value">{{ hostDisplay(row.record.host) }}</code>
-                              <button type="button" class="btn btn-ghost btn-xs"
-                                @click="copy(hostDisplay(row.record.host), 'Host')">Copy</button>
-                            </div>
-                            <div v-if="hostShortForm(row.record.host, domain.domain) !== row.record.host"
-                              class="dns-field-hint">
-                              Some providers (Cloudflare, Route 53, GoDaddy) only accept the subdomain part —
-                              use <code>{{ hostShortForm(row.record.host, domain.domain) }}</code> instead.
+                            <div class="dns-record-head-right">
+                              <span v-if="row.verified" class="dns-status dns-status-ok">
+                                &#10003; Verified
+                              </span>
+                              <span v-else class="dns-status dns-status-pending">
+                                &#9679; Pending
+                              </span>
+                              <button v-if="wsStore.canEdit" type="button" class="btn btn-secondary btn-xs"
+                                :disabled="checkingKey !== null"
+                                @click.stop="checkRecord(domain, row.key)">
+                                {{ checkingKey === row.key ? 'Checking…' : 'Check' }}
+                              </button>
                             </div>
                           </div>
 
-                          <div class="dns-field">
-                            <div class="dns-field-label">Value</div>
-                            <div class="dns-field-row">
-                              <code class="dns-field-value dns-field-value-block">{{ row.record.value }}</code>
-                              <button type="button" class="btn btn-ghost btn-xs"
-                                @click="copy(row.record.value, 'Value')">Copy</button>
-                            </div>
-                          </div>
+                          <template v-if="!collapsedRecords.has(row.key)">
+                            <p class="dns-record-desc">{{ row.description }}</p>
 
-                          <div class="dns-field-hint dns-ttl-hint">
-                            TTL: Auto (or 3600). Leave priority blank unless your provider requires one.
-                          </div>
+                            <div class="dns-field">
+                              <div class="dns-field-label">Host / Name</div>
+                              <div class="dns-field-row">
+                                <code class="dns-field-value">{{ hostDisplay(row.record.host) }}</code>
+                                <button type="button" class="btn btn-ghost btn-xs"
+                                  @click="copy(hostDisplay(row.record.host), 'Host')">Copy</button>
+                              </div>
+                              <div v-if="hostShortForm(row.record.host, domain.domain) !== row.record.host"
+                                class="dns-field-hint">
+                                Some providers (Cloudflare, Route 53, GoDaddy) only accept the subdomain part —
+                                use <code>{{ hostShortForm(row.record.host, domain.domain) }}</code> instead.
+                              </div>
+                            </div>
+
+                            <div class="dns-field">
+                              <div class="dns-field-label">Value</div>
+                              <div class="dns-field-row">
+                                <code class="dns-field-value dns-field-value-block">{{ row.record.value }}</code>
+                                <button type="button" class="btn btn-ghost btn-xs"
+                                  @click="copy(row.record.value, 'Value')">Copy</button>
+                              </div>
+                            </div>
+
+                            <div class="dns-field-hint dns-ttl-hint">
+                              TTL: Auto (or 3600). Leave priority blank unless your provider requires one.
+                            </div>
+                          </template>
                         </div>
                       </div>
                     </div>

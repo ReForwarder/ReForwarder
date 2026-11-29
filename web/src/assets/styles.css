@@ -840,8 +840,28 @@ input[type="checkbox"]:checked::before {
   align-items: center;
   gap: 12px;
   margin-bottom: 4px;
+  cursor: pointer;
+  border-radius: var(--radius-sm, 6px);
+  user-select: none;
 }
-.dns-record-head-left { display: flex; align-items: center; gap: 10px; }
+.dns-record-collapsed .dns-record-head { margin-bottom: 0; }
+.dns-record-head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.dns-record-head-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.dns-record-chevron {
+  color: var(--text-tertiary);
+  font-size: 12px;
+  transition: transform 0.15s ease;
+}
+.dns-record-chevron-open { transform: rotate(90deg); }
+.dns-record-collapsed-host {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
 .dns-record .dns-label { font-size: 13px; font-weight: 600; color: var(--text-primary); }
 .dns-type-badge {
   display: inline-block;
