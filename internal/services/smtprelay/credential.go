@@ -24,16 +24,43 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/goposta/posta/internal/models"
 	"github.com/goposta/posta/internal/storage/repositories"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 // SMTPUsernamePrefix identifies a generated SMTP Relay username.
 const SMTPUsernamePrefix = "smtp_"
+
+// Per-credential domain scope (RF-F033): "multiple" keeps the pre-existing
+// unrestricted behavior (any tenant-verified sender domain), "single" pins
+// the credential to exactly one domain — enforced at SMTP time on both
+// listeners (MSA + relay), fail-closed.
+const (
+	DomainScopeMultiple = "multiple"
+	DomainScopeSingle   = "single"
+)
+
+// Sentinel errors the HTTP handler maps to status codes: ErrUsernameTaken →
+// 409; the remaining ones → 400.
+var (
+	ErrUsernameTaken      = errors.New("username already taken")
+	ErrCredentialRevoked  = errors.New("revoked credentials cannot be edited")
+	ErrInvalidUsername    = errors.New("invalid username")
+	ErrInvalidName        = errors.New("invalid name")
+	ErrInvalidDomainScope = errors.New("invalid domain_scope")
+	ErrDomainRequired     = errors.New("a domain is required when domain_scope is single")
+)
+
+// usernameRegexp pins the custom-username shape: 3-64 characters of
+// [a-z0-9._-], starting with a letter or digit.
+var usernameRegexp = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,63}$`)
 
 type CredentialService struct {
 	repo *repositories.SMTPCredentialRepository
@@ -43,38 +70,158 @@ func NewCredentialService(repo *repositories.SMTPCredentialRepository) *Credenti
 	return &CredentialService{repo: repo}
 }
 
-func (s *CredentialService) GenerateCredential(userID, workspaceID uint, name string, allowedIPs []string) (username, password string, cred *models.SMTPCredential, err error) {
-	userBytes := make([]byte, 8)
-	if _, err = rand.Read(userBytes); err != nil {
-		return "", "", nil, fmt.Errorf("failed to generate username: %w", err)
+// normalizeUsername trims and lowercases a candidate username.
+func normalizeUsername(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// validUsername reports whether s is a valid SMTP Relay username: 3-64
+// characters of [a-z0-9._-] starting with a letter or digit (the generated
+// "smtp_<16 hex>" usernames satisfy it by construction).
+func validUsername(s string) bool {
+	return usernameRegexp.MatchString(s)
+}
+
+// normalizeDomain trims and lowercases a candidate scope domain.
+func normalizeDomain(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// normalizeDomainScope validates a create-time domain scope: "" defaults to
+// "multiple" (unrestricted); "single" requires a non-empty normalized domain;
+// "multiple" forces the domain empty (it carries no meaning there). Any other
+// scope value is refused.
+func normalizeDomainScope(domainScope, domain string) (string, string, error) {
+	switch domainScope {
+	case "", DomainScopeMultiple:
+		return DomainScopeMultiple, "", nil
+	case DomainScopeSingle:
+		d := normalizeDomain(domain)
+		if d == "" {
+			return "", "", ErrDomainRequired
+		}
+		return DomainScopeSingle, d, nil
+	default:
+		return "", "", fmt.Errorf("%w: %q (use \"\", \"multiple\" or \"single\")", ErrInvalidDomainScope, domainScope)
 	}
-	username = SMTPUsernamePrefix + hex.EncodeToString(userBytes)
+}
+
+// GenerateCredential keeps the pre-scope signature: the username is generated
+// ("smtp_" + 16 hex chars) and the credential is unrestricted ("multiple").
+func (s *CredentialService) GenerateCredential(userID, workspaceID uint, name string, allowedIPs []string) (username, password string, cred *models.SMTPCredential, err error) {
+	return s.GenerateCredentialWithOpts(userID, workspaceID, name, allowedIPs, "", "", "")
+}
+
+// GenerateCredentialWithOpts creates a credential with an optional custom
+// username and an optional per-credential domain scope. An empty username
+// falls back to the generated "smtp_<16 hex>" path; a custom one is
+// normalized, validated and pre-checked for uniqueness (the uniqueIndex on
+// the column stays the last line of defense, mapped to ErrUsernameTaken).
+func (s *CredentialService) GenerateCredentialWithOpts(userID, workspaceID uint, name string, allowedIPs []string, username, domainScope, domain string) (string, string, *models.SMTPCredential, error) {
+	scope, scopedDomain, err := normalizeDomainScope(domainScope, domain)
+	if err != nil {
+		return "", "", nil, err
+	}
+
+	username = normalizeUsername(username)
+	if username == "" {
+		userBytes := make([]byte, 8)
+		if _, err = rand.Read(userBytes); err != nil {
+			return "", "", nil, fmt.Errorf("failed to generate username: %w", err)
+		}
+		username = SMTPUsernamePrefix + hex.EncodeToString(userBytes)
+	} else {
+		if !validUsername(username) {
+			return "", "", nil, fmt.Errorf("%w: must be 3-64 characters of [a-z0-9._-] starting with a letter or digit", ErrInvalidUsername)
+		}
+		if existing, lookupErr := s.repo.FindByUsername(username); lookupErr == nil && existing != nil {
+			return "", "", nil, ErrUsernameTaken
+		} else if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+			return "", "", nil, lookupErr
+		}
+	}
 
 	passBytes := make([]byte, 32)
 	if _, err = rand.Read(passBytes); err != nil {
 		return "", "", nil, fmt.Errorf("failed to generate password: %w", err)
 	}
-	password = hex.EncodeToString(passBytes)
+	password := hex.EncodeToString(passBytes)
 
 	hash, err := hashPassword(password)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	cred = &models.SMTPCredential{
+	cred := &models.SMTPCredential{
 		WorkspaceID:  workspaceID,
 		UserID:       userID,
 		Name:         name,
 		Username:     username,
 		PasswordHash: hash,
 		AllowedIPs:   allowedIPs,
+		DomainScope:  scope,
+		Domain:       scopedDomain,
 	}
 
 	if err = s.repo.Create(cred); err != nil {
+		if isDuplicateKeyError(err) {
+			return "", "", nil, ErrUsernameTaken
+		}
 		return "", "", nil, err
 	}
 
 	return username, password, cred, nil
+}
+
+// UpdateIdentity normalizes and validates the credential's editable identity
+// (display name + username), refuses revoked credentials, enforces username
+// uniqueness excluding the credential's own row, and persists the change. On
+// success cred carries the updated values (the caller returns it directly).
+func (s *CredentialService) UpdateIdentity(cred *models.SMTPCredential, name, username string) error {
+	if cred.Revoked {
+		return ErrCredentialRevoked
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("%w: name is required", ErrInvalidName)
+	}
+	username = normalizeUsername(username)
+	if !validUsername(username) {
+		return fmt.Errorf("%w: must be 3-64 characters of [a-z0-9._-] starting with a letter or digit", ErrInvalidUsername)
+	}
+	if existing, lookupErr := s.repo.FindByUsernameExcludingID(username, cred.ID); lookupErr == nil && existing != nil {
+		return ErrUsernameTaken
+	} else if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+		return lookupErr
+	}
+	if err := s.repo.Updates(cred.ID, map[string]any{"name": name, "username": username}); err != nil {
+		if isDuplicateKeyError(err) {
+			return ErrUsernameTaken
+		}
+		return err
+	}
+	cred.Name = name
+	cred.Username = username
+	return nil
+}
+
+// isDuplicateKeyError reports whether err is a unique-constraint violation.
+// gorm is opened without TranslateError (storage/postgres.go,
+// storage/sqlite.go), so violations surface as raw driver errors; the message
+// match covers both the PostgreSQL ("duplicate key value violates unique
+// constraint") and SQLite ("UNIQUE constraint failed") wordings, and
+// gorm.ErrDuplicatedKey is honoured in case error translation is enabled
+// later.
+func isDuplicateKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "duplicate key value violates unique constraint") ||
+		strings.Contains(msg, "UNIQUE constraint failed")
 }
 
 // VerifyPassword reports whether password matches cred's stored hash, and

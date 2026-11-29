@@ -139,3 +139,77 @@ func TestRelaySessionDeliverByRefusesNonHonorableByTime(t *testing.T) {
 		t.Fatalf("deliverBy after Reset = %s, want 0", s.deliverBy)
 	}
 }
+
+// ---------- RF-F033: per-credential domain scope on the relay listener ----------
+
+// newSingleScopeRelaySession is the newRelaySession fixture pinned to a
+// single-domain scope.
+func newSingleScopeRelaySession(domain string) *session {
+	s := newRelaySession()
+	s.credential.DomainScope = DomainScopeSingle
+	s.credential.Domain = domain
+	return s
+}
+
+// A single-scope credential accepts MAIL FROM from its scoped domain — bare
+// address and display-name form alike.
+func TestRelaySessionSingleScopeAcceptsMatchingSender(t *testing.T) {
+	s := newSingleScopeRelaySession("example.com")
+	if err := s.Mail("hello@example.com", nil); err != nil {
+		t.Fatalf("MAIL FROM within scope: %v", err)
+	}
+	if s.from != "hello@example.com" {
+		t.Fatalf("s.from = %q, want the envelope sender", s.from)
+	}
+	if err := s.Mail("Sender <hello@example.com>", nil); err != nil {
+		t.Fatalf("MAIL FROM with display name: %v", err)
+	}
+	if s.from != "hello@example.com" {
+		t.Fatalf("s.from = %q, want the parsed address", s.from)
+	}
+}
+
+// A single-scope credential refuses a mismatched sender domain (and any
+// sender without a parseable domain) with 550 5.7.1.
+func TestRelaySessionSingleScopeRefusesMismatchedSender(t *testing.T) {
+	s := newSingleScopeRelaySession("example.com")
+
+	err := s.Mail("hello@other.example", nil)
+	smtpErr, ok := err.(*smtp.SMTPError)
+	if !ok || smtpErr.Code != 550 || smtpErr.EnhancedCode != (smtp.EnhancedCode{5, 7, 1}) {
+		t.Fatalf("mismatched sender error = %v, want 550 {5,7,1}", err)
+	}
+	if smtpErr.Message != "sender domain not allowed for this credential" {
+		t.Fatalf("message = %q, want the per-credential refusal", smtpErr.Message)
+	}
+
+	// An unparseable sender carries no domain → refused.
+	err = s.Mail("not-an-address", nil)
+	smtpErr, ok = err.(*smtp.SMTPError)
+	if !ok || smtpErr.Code != 550 {
+		t.Fatalf("domain-less sender error = %v, want 550", err)
+	}
+}
+
+// Fail closed: a single-scope credential with an empty scoped Domain refuses
+// every sender, including well-formed ones.
+func TestRelaySessionSingleScopeFailsClosedOnEmptyDomain(t *testing.T) {
+	s := newSingleScopeRelaySession("")
+	err := s.Mail("hello@example.com", nil)
+	smtpErr, ok := err.(*smtp.SMTPError)
+	if !ok || smtpErr.Code != 550 {
+		t.Fatalf("empty scoped domain error = %v, want 550", err)
+	}
+}
+
+// The multiple scope (and the zero-value scope on rows predating the feature)
+// is unchanged: any sender domain is accepted at Mail time — the tenant-level
+// verification gate remains the only domain check.
+func TestRelaySessionMultipleScopeUnchanged(t *testing.T) {
+	s := newRelaySession() // DomainScope zero value ("")
+	for _, from := range []string{"hello@example.com", "hello@anywhere.example"} {
+		if err := s.Mail(from, nil); err != nil {
+			t.Fatalf("multiple-scope MAIL FROM %q: %v", from, err)
+		}
+	}
+}

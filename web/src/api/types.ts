@@ -304,8 +304,18 @@ export interface SMTPCredential {
   username: string
   revoked: boolean
   allowed_ips: string[] | null
+  domain_scope: 'single' | 'multiple'
+  domain: string | null
   created_at: string
   last_used_at: string | null
+}
+
+export interface SMTPCredentialCreateInput {
+  name: string
+  username?: string
+  allowed_ips?: string[]
+  domain_scope?: 'single' | 'multiple'
+  domain?: string
 }
 
 export interface SMTPCredentialCreateResponse {

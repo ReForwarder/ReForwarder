@@ -20,6 +20,10 @@
 package handlers
 
 import (
+	"errors"
+	"fmt"
+	"strings"
+
 	"github.com/goposta/posta/internal/config"
 	"github.com/goposta/posta/internal/services/audit"
 	"github.com/goposta/posta/internal/services/smtprelay"
@@ -28,10 +32,11 @@ import (
 )
 
 type SMTPCredentialHandler struct {
-	service *smtprelay.CredentialService
-	repo    *repositories.SMTPCredentialRepository
-	cfg     *config.Config
-	audit   *audit.Logger
+	service    *smtprelay.CredentialService
+	repo       *repositories.SMTPCredentialRepository
+	domainRepo *repositories.DomainRepository
+	cfg        *config.Config
+	audit      *audit.Logger
 }
 
 func NewSMTPCredentialHandler(service *smtprelay.CredentialService, repo *repositories.SMTPCredentialRepository, cfg *config.Config, audit *audit.Logger) *SMTPCredentialHandler {
@@ -43,15 +48,35 @@ func NewSMTPCredentialHandler(service *smtprelay.CredentialService, repo *reposi
 	}
 }
 
+// SetDomainRepo attaches the domain repository used to validate the single-
+// domain scope at create time (setter injection: the SMTP-relay handler block
+// in routes.go sits in a different scope than the domain repo, so the route
+// layer calls h.smtpCredential.SetDomainRepo(domainRepo) after construction).
+// A nil repository disables single-scope credentials (400 at create).
+func (h *SMTPCredentialHandler) SetDomainRepo(repo *repositories.DomainRepository) {
+	h.domainRepo = repo
+}
+
 type CreateSMTPCredentialRequest struct {
 	Body struct {
-		Name       string   `json:"name" required:"true"`
-		AllowedIPs []string `json:"allowed_ips"`
+		Name        string   `json:"name" required:"true"`
+		AllowedIPs  []string `json:"allowed_ips"`
+		Username    string   `json:"username"`
+		DomainScope string   `json:"domain_scope"`
+		Domain      string   `json:"domain"`
 	} `json:"body"`
 }
 
 type GetSMTPCredentialRequest struct {
 	ID int `param:"id" doc:"SMTP credential ID"`
+}
+
+type UpdateSMTPCredentialRequest struct {
+	ID   int `param:"id" doc:"SMTP credential ID"`
+	Body struct {
+		Name     string `json:"name" required:"true"`
+		Username string `json:"username" required:"true"`
+	} `json:"body"`
 }
 
 type RevokeSMTPCredentialRequest struct {
@@ -71,9 +96,45 @@ func (h *SMTPCredentialHandler) Create(c *okapi.Context, req *CreateSMTPCredenti
 		return c.AbortBadRequest("a workspace is required to create SMTP credentials")
 	}
 
-	username, password, cred, err := h.service.GenerateCredential(scope.UserID, *scope.WorkspaceID, req.Body.Name, req.Body.AllowedIPs)
+	domainScope := req.Body.DomainScope
+	domain := ""
+	switch domainScope {
+	case "":
+		domainScope = smtprelay.DomainScopeMultiple
+	case smtprelay.DomainScopeMultiple:
+		// The domain carries no meaning for a multiple-scope credential.
+		domain = ""
+	case smtprelay.DomainScopeSingle:
+		domain = strings.ToLower(strings.TrimSpace(req.Body.Domain))
+		if domain == "" {
+			return c.AbortBadRequest("a domain is required when domain_scope is single")
+		}
+		if h.domainRepo == nil {
+			return c.AbortInternalServerError("domain scope validation is unavailable")
+		}
+		if !h.domainRepo.IsOwnershipVerifiedInWorkspace(*scope.WorkspaceID, domain) {
+			return c.AbortBadRequest(fmt.Sprintf("domain %s is not an ownership-verified domain of this workspace", domain))
+		}
+	default:
+		return c.AbortBadRequest(`domain_scope must be "", "multiple" or "single"`)
+	}
+
+	username, password, cred, err := h.service.GenerateCredentialWithOpts(
+		scope.UserID, *scope.WorkspaceID, req.Body.Name, req.Body.AllowedIPs,
+		req.Body.Username, domainScope, domain)
 	if err != nil {
-		return c.AbortInternalServerError("failed to create SMTP credential", err)
+		switch {
+		case errors.Is(err, smtprelay.ErrUsernameTaken):
+			return c.AbortConflict("an SMTP credential with this username already exists", err)
+		case errors.Is(err, smtprelay.ErrInvalidUsername):
+			return c.AbortBadRequest("invalid username: must be 3-64 characters of [a-z0-9._-] starting with a letter or digit", err)
+		case errors.Is(err, smtprelay.ErrInvalidName):
+			return c.AbortBadRequest(err.Error(), err)
+		case errors.Is(err, smtprelay.ErrInvalidDomainScope), errors.Is(err, smtprelay.ErrDomainRequired):
+			return c.AbortBadRequest(err.Error(), err)
+		default:
+			return c.AbortInternalServerError("failed to create SMTP credential", err)
+		}
 	}
 
 	h.audit.LogCtx(c, "smtprelay.created", "SMTP relay credential created: "+cred.Name, nil)
@@ -112,6 +173,35 @@ func (h *SMTPCredentialHandler) Get(c *okapi.Context, req *GetSMTPCredentialRequ
 	if err != nil || !ownsResource(c, cred.UserID, &cred.WorkspaceID) {
 		return c.AbortNotFound("SMTP credential not found")
 	}
+	return ok(c, cred)
+}
+
+// Update renames a credential and/or changes its username (RF-F033). Editing
+// a revoked credential is refused with a 400; a taken username is a 409.
+func (h *SMTPCredentialHandler) Update(c *okapi.Context, req *UpdateSMTPCredentialRequest) error {
+	if err := requireEdit(c); err != nil {
+		return c.AbortForbidden("Insufficient workspace permissions", err)
+	}
+	cred, err := h.repo.FindByID(uint(req.ID))
+	if err != nil || !ownsResource(c, cred.UserID, &cred.WorkspaceID) {
+		return c.AbortNotFound("SMTP credential not found")
+	}
+
+	if err := h.service.UpdateIdentity(cred, req.Body.Name, req.Body.Username); err != nil {
+		switch {
+		case errors.Is(err, smtprelay.ErrUsernameTaken):
+			return c.AbortConflict("an SMTP credential with this username already exists", err)
+		case errors.Is(err, smtprelay.ErrCredentialRevoked):
+			return c.AbortBadRequest("revoked SMTP credentials cannot be edited", err)
+		case errors.Is(err, smtprelay.ErrInvalidName), errors.Is(err, smtprelay.ErrInvalidUsername):
+			return c.AbortBadRequest(err.Error(), err)
+		default:
+			return c.AbortInternalServerError("failed to update SMTP credential", err)
+		}
+	}
+
+	h.audit.LogCtx(c, "smtprelay.updated", "SMTP relay credential updated: "+cred.Name, nil)
+
 	return ok(c, cred)
 }
 

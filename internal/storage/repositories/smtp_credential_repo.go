@@ -69,6 +69,22 @@ func (r *SMTPCredentialRepository) FindByID(id uint) (*models.SMTPCredential, er
 	return &cred, nil
 }
 
+// FindByUsernameExcludingID returns the credential with the given username,
+// excluding the row with excludeID (identity updates use it so a credential
+// keeping its own username does not read as a duplicate).
+func (r *SMTPCredentialRepository) FindByUsernameExcludingID(username string, excludeID uint) (*models.SMTPCredential, error) {
+	var cred models.SMTPCredential
+	if err := r.db.Where("username = ? AND id <> ?", username, excludeID).First(&cred).Error; err != nil {
+		return nil, err
+	}
+	return &cred, nil
+}
+
+// Updates patches the given columns on the credential row.
+func (r *SMTPCredentialRepository) Updates(id uint, fields map[string]any) error {
+	return r.db.Model(&models.SMTPCredential{}).Where("id = ?", id).Updates(fields).Error
+}
+
 func (r *SMTPCredentialRepository) UpdateLastUsed(id uint) error {
 	now := time.Now()
 	return r.db.Model(&models.SMTPCredential{}).Where("id = ?", id).Update("last_used_at", now).Error

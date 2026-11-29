@@ -444,6 +444,20 @@ func (s *submissionSession) Mail(from string, opts *gosmtp.MailOptions) error {
 		}
 	}
 
+	// Per-credential domain scope (RF-F033): a "single"-scoped credential may
+	// only send from its scoped domain — enforced on both listeners (here on
+	// the MSA and on the relay listener). Fail closed: a single-scope
+	// credential with an empty scoped domain refuses everything.
+	if s.credential.DomainScope == smtprelay.DomainScopeSingle {
+		allowed := strings.ToLower(strings.TrimSpace(s.credential.Domain))
+		if allowed == "" || domain != allowed {
+			return &gosmtp.SMTPError{
+				Code: 550, EnhancedCode: gosmtp.EnhancedCode{5, 7, 1},
+				Message: "sender domain not allowed for this credential",
+			}
+		}
+	}
+
 	// SF-17: the sender domain's outbound size cap — declared SIZE at MAIL
 	// is checked before any body is read, saving the transfer entirely.
 	if s.backend.domainPolicy != nil && opts != nil && opts.Size > 0 {

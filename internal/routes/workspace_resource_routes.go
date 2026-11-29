@@ -250,6 +250,22 @@ func (r *Router) workspaceResourceRoutes() []okapi.RouteDefinition {
 				},
 			},
 			okapi.RouteDefinition{
+				Method:      http.MethodPut,
+				Path:        "/smtp-credentials/{id:int}",
+				Handler:     okapi.H(r.h.smtpCredential.Update),
+				Group:       opsGroup,
+				Summary:     "Update an SMTP Relay credential",
+				Description: "Rename the credential and change its username. Revoked credentials cannot be edited; the username must stay unique across all credentials.",
+				Request:     &handlers.UpdateSMTPCredentialRequest{},
+				Response:    &dto.Response[models.SMTPCredential]{},
+				Options: []okapi.RouteOption{
+					okapi.DocPathParam("id", "integer", "SMTP credential ID"),
+					okapi.DocResponse(400, &dto.ErrorResponseBody{}),
+					okapi.DocResponse(404, &dto.ErrorResponseBody{}),
+					okapi.DocResponse(409, &dto.ErrorResponseBody{}),
+				},
+			},
+			okapi.RouteDefinition{
 				Method:   http.MethodPost,
 				Path:     "/smtp-credentials/{id:int}/revoke",
 				Handler:  okapi.H(r.h.smtpCredential.Revoke),

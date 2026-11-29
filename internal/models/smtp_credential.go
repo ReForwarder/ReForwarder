@@ -33,9 +33,16 @@ type SMTPCredential struct {
 	Username     string         `json:"username" gorm:"uniqueIndex;not null"`
 	PasswordHash string         `json:"-" gorm:"not null"`
 	AllowedIPs   pq.StringArray `json:"allowed_ips" gorm:"type:text[]"`
-	Revoked      bool           `json:"revoked" gorm:"default:false"`
-	CreatedAt    time.Time      `json:"created_at"`
-	LastUsedAt   *time.Time     `json:"last_used_at"`
+	// DomainScope restricts the sender domains the credential may use at
+	// SMTP time: "multiple" (default, no restriction beyond the tenant's
+	// verified domains) or "single" (only the scoped Domain is allowed).
+	DomainScope string `json:"domain_scope" gorm:"not null;default:multiple"`
+	// Domain is the single allowed sender domain when DomainScope=single;
+	// empty otherwise. Enforced on both listeners (MSA + relay), fail-closed.
+	Domain     string     `json:"domain" gorm:""`
+	Revoked    bool       `json:"revoked" gorm:"default:false"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
 
 	User User `json:"-" gorm:"foreignKey:UserID"`
 }

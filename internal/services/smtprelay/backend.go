@@ -181,7 +181,32 @@ func (s *session) Mail(from string, _ *smtp.MailOptions) error {
 			s.from = from
 		}
 	}
+	// Per-credential domain scope (RF-F033): a "single"-scoped credential may
+	// only send from its scoped domain — enforced on both listeners (here on
+	// the relay and on the MSA). Fail closed: a single-scope credential with
+	// an empty scoped domain refuses everything, as does any unparseable or
+	// domain-less sender (senderDomainOf answers "").
+	if s.credential.DomainScope == DomainScopeSingle {
+		allowed := strings.ToLower(strings.TrimSpace(s.credential.Domain))
+		if allowed == "" || senderDomainOf(s.from) != allowed {
+			return &smtp.SMTPError{
+				Code:         550,
+				EnhancedCode: smtp.EnhancedCode{5, 7, 1},
+				Message:      "sender domain not allowed for this credential",
+			}
+		}
+	}
 	return nil
+}
+
+// senderDomainOf returns the lowercased domain of a bare address, or "".
+// Local to this package (mta.submission.go has its own): importing
+// internal/services/mta here would create an import cycle.
+func senderDomainOf(addr string) string {
+	if i := strings.LastIndex(addr, "@"); i >= 0 && i+1 < len(addr) {
+		return strings.ToLower(strings.TrimSpace(addr[i+1:]))
+	}
+	return ""
 }
 
 func (s *session) Rcpt(to string, opts *smtp.RcptOptions) error {

@@ -36,31 +36,31 @@ import (
 	"github.com/goposta/posta/internal/services/auth"
 	"github.com/goposta/posta/internal/services/automation"
 	"github.com/goposta/posta/internal/services/cache"
-	domainpkg "github.com/goposta/posta/internal/services/domain"
 	"github.com/goposta/posta/internal/services/dnsmanager"
+	domainpkg "github.com/goposta/posta/internal/services/domain"
 	"github.com/goposta/posta/internal/services/email"
 	"github.com/goposta/posta/internal/services/emailhistory"
 	"github.com/goposta/posta/internal/services/emailverify"
 	"github.com/goposta/posta/internal/services/eventbus"
 	"github.com/goposta/posta/internal/services/inbound"
-	"github.com/goposta/posta/internal/services/reputation"
 	"github.com/goposta/posta/internal/services/inbox"
 	"github.com/goposta/posta/internal/services/mailcompose"
 	"github.com/goposta/posta/internal/services/mailstore"
 	"github.com/goposta/posta/internal/services/messages"
 	"github.com/goposta/posta/internal/services/notification"
 	"github.com/goposta/posta/internal/services/passwordreset"
-	"github.com/goposta/posta/internal/services/queue"
 	planpkg "github.com/goposta/posta/internal/services/plan"
 	"github.com/goposta/posta/internal/services/provider_events"
+	"github.com/goposta/posta/internal/services/queue"
 	"github.com/goposta/posta/internal/services/ratelimit"
 	"github.com/goposta/posta/internal/services/realtime"
+	"github.com/goposta/posta/internal/services/reputation"
 	"github.com/goposta/posta/internal/services/security"
 	"github.com/goposta/posta/internal/services/seeder"
 	sessionpkg "github.com/goposta/posta/internal/services/session"
-	"github.com/goposta/posta/internal/services/spamfilter"
 	"github.com/goposta/posta/internal/services/settings"
 	"github.com/goposta/posta/internal/services/smtprelay"
+	"github.com/goposta/posta/internal/services/spamfilter"
 	"github.com/goposta/posta/internal/services/tracking"
 	"github.com/goposta/posta/internal/services/updatecheck"
 	"github.com/goposta/posta/internal/services/verifier"
@@ -111,27 +111,27 @@ type routerMiddleware struct {
 }
 
 type routerHandlers struct {
-	health               *handlers.HealthHandler
-	update               *handlers.UpdateHandler
-	user                 *handlers.UserHandler
-	email                *handlers.EmailHandler
-	apiKey               *handlers.APIKeyHandler
-	apiKeyUsage          *handlers.APIKeyUsageHandler
-	template             *handlers.TemplateHandler
-	version              *handlers.TemplateVersionHandler
-	localization         *handlers.TemplateLocalizationHandler
-	language             *handlers.LanguageHandler
-	stylesheet           *handlers.StyleSheetHandler
-	smtp                 *handlers.SMTPHandler
-	webhook              *handlers.WebhookHandler
-	webhookDelivery      *handlers.WebhookDeliveryHandler
-	webhookReplay        *handlers.WebhookReplayHandler
-	dashboard            *handlers.DashboardHandler
-	domain               *handlers.DomainHandler
-	domainSigning        *handlers.DomainSigningHandler
-	domainHealth         *handlers.DomainHealthHandler
-	dnsProvider          *handlers.DNSProviderHandler
-	dmarc                *handlers.DMARCReportHandler
+	health          *handlers.HealthHandler
+	update          *handlers.UpdateHandler
+	user            *handlers.UserHandler
+	email           *handlers.EmailHandler
+	apiKey          *handlers.APIKeyHandler
+	apiKeyUsage     *handlers.APIKeyUsageHandler
+	template        *handlers.TemplateHandler
+	version         *handlers.TemplateVersionHandler
+	localization    *handlers.TemplateLocalizationHandler
+	language        *handlers.LanguageHandler
+	stylesheet      *handlers.StyleSheetHandler
+	smtp            *handlers.SMTPHandler
+	webhook         *handlers.WebhookHandler
+	webhookDelivery *handlers.WebhookDeliveryHandler
+	webhookReplay   *handlers.WebhookReplayHandler
+	dashboard       *handlers.DashboardHandler
+	domain          *handlers.DomainHandler
+	domainSigning   *handlers.DomainSigningHandler
+	domainHealth    *handlers.DomainHealthHandler
+	dnsProvider     *handlers.DNSProviderHandler
+	dmarc           *handlers.DMARCReportHandler
 	// tlsrpt serves the per-domain SMTP TLS report read view (SF-31, OB-6 W4).
 	tlsrpt *handlers.TLSRPTHandler
 	// reportObjects serves the SF-57 read surfaces for the report objects
@@ -147,7 +147,7 @@ type routerHandlers struct {
 	// (the ADR-006 amendment's bounded engine).
 	filterScripts *handlers.FilterScriptHandler
 	// mtaStsPolicy serves the MTA-STS policy hosting path (SF-29, OB-6 W4).
-	mtaStsPolicy *handlers.MTASTSPolicyHandler
+	mtaStsPolicy         *handlers.MTASTSPolicyHandler
 	bounce               *handlers.BounceHandler
 	suppression          *handlers.SuppressionHandler
 	unsubscribeList      *handlers.UnsubscribeListHandler
@@ -197,11 +197,11 @@ type routerHandlers struct {
 	adminMailbox         *handlers.AdminMailboxHandler
 	mailCompose          *handlers.MailComposeHandler
 	// ipPool serves the OB-6 W3 IP-pool surface (ADR-007 decision 7).
-	ipPool                *handlers.IPPoolHandler
+	ipPool *handlers.IPPoolHandler
 	// mail is the OB-5 W1 webmail REST surface (ADR-005 decision 1) for the
 	// session user's own mailboxes.
-	mail      *handlers.MailHandler
-	webpush   *handlers.WebPushHandler
+	mail    *handlers.MailHandler
+	webpush *handlers.WebPushHandler
 }
 
 func InitRoutes(app *okapi.Okapi, db *gorm.DB, redisClient *redis.Client, cfg *config.Config, eng *security.Engine, producer *worker.Producer, cronManager *cronpkg.Manager, blobStore blob.Store, ctx context.Context, notifier ...*notification.Service) *email.Service {
@@ -388,51 +388,51 @@ func InitRoutes(app *okapi.Okapi, db *gorm.DB, redisClient *redis.Client, cfg *c
 			// A second Service instance also exists for the cron job. They share no
 			// in-memory state — the cached verdict is a single database row — so
 			// constructing one per consumer is equivalent to threading one through.
-			update:           handlers.NewUpdateHandler(updatecheck.NewService(db, config.Version, cfg.UpdateCheck)),
-			user:             userHandler,
-			email:            handlers.NewEmailHandler(emailService, emailRepo, bus, statsCache),
-			apiKey:           handlers.NewAPIKeyHandler(apiKeyService, apiKeyRepo, userSettingRepo, auditLogger),
-			apiKeyUsage:      handlers.NewAPIKeyUsageHandler(apiKeyUsageRepo, apiKeyRepo),
-			template:         handlers.NewTemplateHandler(templateRepo, stylesheetRepo, versionRepo, localizationRepo, languageRepo, emailService),
-			version:          handlers.NewTemplateVersionHandler(templateRepo, versionRepo, stylesheetRepo),
-			localization:     handlers.NewTemplateLocalizationHandler(templateRepo, versionRepo, localizationRepo, stylesheetRepo),
-			language:         handlers.NewLanguageHandler(languageRepo),
-			stylesheet:       handlers.NewStyleSheetHandler(stylesheetRepo),
-			smtp:             handlers.NewSMTPHandler(smtpRepo, domainRepo, auditLogger),
-			webhook:          handlers.NewWebhookHandler(webhookRepo, auditLogger),
-			webhookDelivery:  handlers.NewWebhookDeliveryHandler(webhookDeliveryRepo),
-			webhookReplay:    handlers.NewWebhookReplayHandler(webhookDeliveryRepo, repositories.NewWebhookDeliveryAttemptRepository(db), webhookRepo, dispatcher, auditLogger),
-			dashboard:        handlers.NewDashboardHandler(db, statsCache, webhookDeliveryRepo),
-			domain:           handlers.NewDomainHandler(domainRepo),
-			domainSigning:    handlers.NewDomainSigningHandler(repositories.NewDomainSigningKeyRepository(db), domainRepo, auditLogger),
-			domainHealth:     handlers.NewDomainHealthHandler(domainpkg.NewHealthService(db, repositories.NewDomainSigningKeyRepository(db)), domainRepo, auditLogger),
-			dnsProvider:      handlers.NewDNSProviderHandler(dnsSvc, domainRepo, auditLogger),
-			dmarc:            handlers.NewDMARCReportHandler(repositories.NewDMARCReportRepository(db), domainRepo, auditLogger),
-			reportObjects:    handlers.NewReportObjectHandler(repositories.NewDMARCSentReportRepository(db), repositories.NewARFReportRepository(db), domainRepo),
+			update:            handlers.NewUpdateHandler(updatecheck.NewService(db, config.Version, cfg.UpdateCheck)),
+			user:              userHandler,
+			email:             handlers.NewEmailHandler(emailService, emailRepo, bus, statsCache),
+			apiKey:            handlers.NewAPIKeyHandler(apiKeyService, apiKeyRepo, userSettingRepo, auditLogger),
+			apiKeyUsage:       handlers.NewAPIKeyUsageHandler(apiKeyUsageRepo, apiKeyRepo),
+			template:          handlers.NewTemplateHandler(templateRepo, stylesheetRepo, versionRepo, localizationRepo, languageRepo, emailService),
+			version:           handlers.NewTemplateVersionHandler(templateRepo, versionRepo, stylesheetRepo),
+			localization:      handlers.NewTemplateLocalizationHandler(templateRepo, versionRepo, localizationRepo, stylesheetRepo),
+			language:          handlers.NewLanguageHandler(languageRepo),
+			stylesheet:        handlers.NewStyleSheetHandler(stylesheetRepo),
+			smtp:              handlers.NewSMTPHandler(smtpRepo, domainRepo, auditLogger),
+			webhook:           handlers.NewWebhookHandler(webhookRepo, auditLogger),
+			webhookDelivery:   handlers.NewWebhookDeliveryHandler(webhookDeliveryRepo),
+			webhookReplay:     handlers.NewWebhookReplayHandler(webhookDeliveryRepo, repositories.NewWebhookDeliveryAttemptRepository(db), webhookRepo, dispatcher, auditLogger),
+			dashboard:         handlers.NewDashboardHandler(db, statsCache, webhookDeliveryRepo),
+			domain:            handlers.NewDomainHandler(domainRepo),
+			domainSigning:     handlers.NewDomainSigningHandler(repositories.NewDomainSigningKeyRepository(db), domainRepo, auditLogger),
+			domainHealth:      handlers.NewDomainHealthHandler(domainpkg.NewHealthService(db, repositories.NewDomainSigningKeyRepository(db)), domainRepo, auditLogger),
+			dnsProvider:       handlers.NewDNSProviderHandler(dnsSvc, domainRepo, auditLogger),
+			dmarc:             handlers.NewDMARCReportHandler(repositories.NewDMARCReportRepository(db), domainRepo, auditLogger),
+			reportObjects:     handlers.NewReportObjectHandler(repositories.NewDMARCSentReportRepository(db), repositories.NewARFReportRepository(db), domainRepo),
 			transportPolicies: handlers.NewTransportPolicyHandler(repositories.NewTransportPolicyRepository(db), domainRepo),
 			spamTraps:         handlers.NewSpamTrapHandler(repositories.NewSpamTrapRepository(db), domainRepo),
-			tlsrpt:           handlers.NewTLSRPTHandler(repositories.NewTLSRPTRepository(db), domainRepo, auditLogger),
-			mtaStsPolicy:     handlers.NewMTASTSPolicyHandler(domainRepo),
-			adminDomain:      handlers.NewAdminDomainHandler(db, domainRepo, auditLogger),
-			adminWorkspace:   handlers.NewAdminWorkspaceHandler(db, workspaceRepo),
-			notification:     handlers.NewNotificationHandler(notificationRepo, inboxService),
-			announcement:     handlers.NewAdminAnnouncementHandler(db, inboxService, auditLogger),
-			bounce:           handlers.NewBounceHandler(bounceRepo, suppressionRepo, emailRepo, dispatcher),
-			suppression:      handlers.NewSuppressionHandler(suppressionRepo, unsubListRepo),
-			unsubscribeList:  handlers.NewUnsubscribeListHandler(unsubListRepo),
-			contact:          handlers.NewContactHandler(contactRepo, suppressionRepo),
-			admin:            handlers.NewAdminHandler(db, statsCache, userRepo, apiKeyRepo, emailRepo, webhookDeliveryRepo, inspector, redisClient, bus, userSeeder, cfg.EmbeddedWorker),
-			security:         handlers.NewSecurityHandler(db, eng, bus),
-			workspace:        handlers.NewWorkspaceHandler(workspaceRepo, userRepo, db),
-			server:           handlers.NewServerHandler(serverRepo, auditLogger),
-			event:            handlers.NewEventHandler(eventRepo, bus),
-			analytics:        handlers.NewAnalyticsHandler(repositories.NewAnalyticsRepository(db), statsCache),
-			setting:          handlers.NewSettingHandler(settingRepo, auditLogger),
-			userSetting:      handlers.NewUserSettingHandler(userSettingRepo),
-			workspaceSetting: handlers.NewWorkspaceSettingHandler(workspaceSettingRepo),
-			session:          handlers.NewSessionHandler(sessionRepo, sessionStore),
-			appPassword:      handlers.NewAppPasswordHandler(repositories.NewUserAppPasswordRepository(db)),
-			verify:           handlers.NewVerifyHandler(verifierSvc),
+			tlsrpt:            handlers.NewTLSRPTHandler(repositories.NewTLSRPTRepository(db), domainRepo, auditLogger),
+			mtaStsPolicy:      handlers.NewMTASTSPolicyHandler(domainRepo),
+			adminDomain:       handlers.NewAdminDomainHandler(db, domainRepo, auditLogger),
+			adminWorkspace:    handlers.NewAdminWorkspaceHandler(db, workspaceRepo),
+			notification:      handlers.NewNotificationHandler(notificationRepo, inboxService),
+			announcement:      handlers.NewAdminAnnouncementHandler(db, inboxService, auditLogger),
+			bounce:            handlers.NewBounceHandler(bounceRepo, suppressionRepo, emailRepo, dispatcher),
+			suppression:       handlers.NewSuppressionHandler(suppressionRepo, unsubListRepo),
+			unsubscribeList:   handlers.NewUnsubscribeListHandler(unsubListRepo),
+			contact:           handlers.NewContactHandler(contactRepo, suppressionRepo),
+			admin:             handlers.NewAdminHandler(db, statsCache, userRepo, apiKeyRepo, emailRepo, webhookDeliveryRepo, inspector, redisClient, bus, userSeeder, cfg.EmbeddedWorker),
+			security:          handlers.NewSecurityHandler(db, eng, bus),
+			workspace:         handlers.NewWorkspaceHandler(workspaceRepo, userRepo, db),
+			server:            handlers.NewServerHandler(serverRepo, auditLogger),
+			event:             handlers.NewEventHandler(eventRepo, bus),
+			analytics:         handlers.NewAnalyticsHandler(repositories.NewAnalyticsRepository(db), statsCache),
+			setting:           handlers.NewSettingHandler(settingRepo, auditLogger),
+			userSetting:       handlers.NewUserSettingHandler(userSettingRepo),
+			workspaceSetting:  handlers.NewWorkspaceSettingHandler(workspaceSettingRepo),
+			session:           handlers.NewSessionHandler(sessionRepo, sessionStore),
+			appPassword:       handlers.NewAppPasswordHandler(repositories.NewUserAppPasswordRepository(db)),
+			verify:            handlers.NewVerifyHandler(verifierSvc),
 		},
 	}
 
@@ -1012,6 +1012,7 @@ func InitRoutes(app *okapi.Okapi, db *gorm.DB, redisClient *redis.Client, cfg *c
 		smtpCredRepo := repositories.NewSMTPCredentialRepository(db)
 		credService := smtprelay.NewCredentialService(smtpCredRepo)
 		r.h.smtpCredential = handlers.NewSMTPCredentialHandler(credService, smtpCredRepo, cfg, auditLogger)
+		r.h.smtpCredential.SetDomainRepo(domainRepo)
 	}
 
 	// Workspace data export/import

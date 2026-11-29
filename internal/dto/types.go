@@ -71,12 +71,13 @@ type MessageData struct {
 }
 
 type SMTPCredentialCreatedData struct {
-	ID        uint      `json:"id"`
-	Name      string    `json:"name"`
-	Username  string    `json:"username"`
-	Password  string    `json:"password"`
-	Host      string    `json:"host"`
-	Port      int       `json:"port"`
-	CreatedAt time.Time `json:"created_at"`
-	Message   string    `json:"message"`
+	ID         uint      `json:"id"`
+	Name       string    `json:"name"`
+	Username   string    `json:"username"`
+	Password   string    `json:"password"`
+	Host       string    `json:"host"`
+	Port       int       `json:"port"`
+	Encryption string    `json:"encryption"`
+	CreatedAt  time.Time `json:"created_at"`
+	Message    string    `json:"message"`
 }

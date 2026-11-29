@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { smtpRelayApi } from '../../api/smtpRelay'
-import type { SMTPCredential, SMTPCredentialCreateResponse } from '../../api/types'
+import type { SMTPCredential, SMTPCredentialCreateInput, SMTPCredentialCreateResponse, Domain } from '../../api/types'
 import { infoApi, type AppInfo } from '../../api/info'
+import { domainsApi } from '../../api/domains'
 import { useNotificationStore } from '../../stores/notification'
 import { useConfirm } from '../../composables/useConfirm'
 import { useModalSafeClose } from '../../composables/useModalSafeClose'
+import { apiMessage } from '../../composables/apiError'
 import { useWorkspaceStore } from '../../stores/workspace'
 import { usePagination } from '@/composables/usePagination'
 import Pagination from '../../components/Pagination.vue'
@@ -13,6 +15,10 @@ import Pagination from '../../components/Pagination.vue'
 const notify = useNotificationStore()
 const wsStore = useWorkspaceStore()
 const { confirm } = useConfirm()
+
+// Credential usernames are technical identifiers: 3–64 chars of lowercase
+// letters, digits and . _ - separators, starting with a letter or digit.
+const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/
 
 const credentials = ref<SMTPCredential[]>([])
 const loading = ref(true)
@@ -23,10 +29,24 @@ const showCreateModal = ref(false)
 const newCredentialName = ref('')
 const newCredentialIPs = ref('')
 const creating = ref(false)
+const newDomainScope = ref<'single' | 'multiple'>('multiple')
+const newDomainId = ref<string | null>(null)
+const newUsername = ref('')
+const domains = ref<Domain[]>([])
+const domainsLoading = ref(false)
 
 const createdCredential = ref<SMTPCredentialCreateResponse | null>(null)
 const showCredentialModal = ref(false)
 const copied = ref(false)
+
+const showEditModal = ref(false)
+const editing = ref<SMTPCredential | null>(null)
+const editForm = ref({ name: '', username: '' })
+const saving = ref(false)
+
+const verifiedDomains = computed(() => domains.value.filter(d => d.ownership_verified))
+const newUsernameInvalid = computed(() => newUsername.value.trim() !== '' && !USERNAME_RE.test(newUsername.value.trim()))
+const editUsernameInvalid = computed(() => editForm.value.username.trim() !== '' && !USERNAME_RE.test(editForm.value.username.trim()))
 
 const { pageable, goToPage } = usePagination(async (page) => {
   loading.value = true
@@ -46,29 +66,79 @@ const { pageable, goToPage } = usePagination(async (page) => {
   }
 })
 
+// The domain scope only matters at create time, so the verified domains are
+// fetched once per open of the create modal and cached until the next open.
+async function openCreateModal() {
+  showCreateModal.value = true
+  domains.value = []
+  domainsLoading.value = true
+  try {
+    const res = await domainsApi.list(0, 100)
+    domains.value = res.data.data
+  } catch {
+    notify.error('Failed to load domains')
+  } finally {
+    domainsLoading.value = false
+  }
+}
+
 async function createCredential() {
   if (!newCredentialName.value.trim()) return
+  if (newUsernameInvalid.value) return
+  if (newDomainScope.value === 'single' && !newDomainId.value) return
   creating.value = true
   try {
     const allowedIPs = newCredentialIPs.value
       .split(/[,\n]/)
       .map(ip => ip.trim())
       .filter(ip => ip.length > 0)
-    const res = await smtpRelayApi.create(
-      newCredentialName.value.trim(),
-      allowedIPs.length > 0 ? allowedIPs : undefined,
-    )
+    const payload: SMTPCredentialCreateInput = { name: newCredentialName.value.trim() }
+    if (newUsername.value.trim()) payload.username = newUsername.value.trim()
+    if (allowedIPs.length > 0) payload.allowed_ips = allowedIPs
+    payload.domain_scope = newDomainScope.value
+    if (newDomainScope.value === 'single' && newDomainId.value) payload.domain = newDomainId.value
+    const res = await smtpRelayApi.create(payload)
     createdCredential.value = res.data.data
     showCreateModal.value = false
     newCredentialName.value = ''
+    newUsername.value = ''
     newCredentialIPs.value = ''
+    newDomainScope.value = 'multiple'
+    newDomainId.value = null
     showCredentialModal.value = true
     notify.success('SMTP credential created')
     await goToPage(pageable.value.current_page)
-  } catch {
-    notify.error('Failed to create SMTP credential')
+  } catch (e) {
+    notify.error(apiMessage(e, 'Failed to create SMTP credential'))
   } finally {
     creating.value = false
+  }
+}
+
+function openEditModal(cred: SMTPCredential) {
+  editing.value = cred
+  editForm.value = { name: cred.name, username: cred.username }
+  showEditModal.value = true
+}
+
+async function updateCredential() {
+  if (!editing.value) return
+  if (!editForm.value.name.trim() || !editForm.value.username.trim()) return
+  if (editUsernameInvalid.value) return
+  saving.value = true
+  try {
+    await smtpRelayApi.update(editing.value.id, {
+      name: editForm.value.name.trim(),
+      username: editForm.value.username.trim(),
+    })
+    notify.success('SMTP credential updated')
+    showEditModal.value = false
+    editing.value = null
+    await goToPage(pageable.value.current_page)
+  } catch (e) {
+    notify.error(apiMessage(e, 'Failed to update SMTP credential'))
+  } finally {
+    saving.value = false
   }
 }
 
@@ -134,6 +204,10 @@ const { watchClickStart, confirmClickEnd } = useModalSafeClose(() => {
   showCreateModal.value = false
 })
 
+const { watchClickStart: watchEditClickStart, confirmClickEnd: confirmEditClickEnd } = useModalSafeClose(() => {
+  showEditModal.value = false
+})
+
 onMounted(() => {
   infoApi.get().then((res) => { appInfo.value = res.data.data }).catch(() => {})
 })
@@ -143,7 +217,7 @@ onMounted(() => {
   <div>
     <div class="page-header">
       <h1>SMTP Relay</h1>
-      <button v-if="wsStore.canEdit && !featureDisabled" class="btn btn-primary" @click="showCreateModal = true">Create Credential</button>
+      <button v-if="wsStore.canEdit && !featureDisabled" class="btn btn-primary" @click="openCreateModal">Create Credential</button>
     </div>
 
     <div v-if="appInfo?.openapi_docs && !featureDisabled" class="card api-docs-callout">
@@ -193,7 +267,13 @@ onMounted(() => {
             <tbody>
               <tr v-for="cred in credentials" :key="cred.id">
                 <td>{{ cred.name }}</td>
-                <td><code>{{ cred.username }}</code></td>
+                <td>
+                  <code>{{ cred.username }}</code>
+                  <small
+                    v-if="cred.domain_scope === 'single'"
+                    style="font-size: 12px; color: var(--text-muted); display: block; margin-top: 2px"
+                  >domain: {{ cred.domain }}</small>
+                </td>
                 <td>{{ formatDate(cred.created_at) }}</td>
                 <td>{{ cred.last_used_at ? formatDate(cred.last_used_at) : 'Never' }}</td>
                 <td>
@@ -208,6 +288,13 @@ onMounted(() => {
                 </td>
                 <td>
                   <div style="display: flex; gap: 6px">
+                    <button
+                      v-if="wsStore.canEdit && !cred.revoked"
+                      class="btn btn-secondary btn-sm"
+                      @click="openEditModal(cred)"
+                    >
+                      Edit
+                    </button>
                     <button
                       v-if="wsStore.canEdit && !cred.revoked"
                       class="btn btn-warning btn-sm"
@@ -240,6 +327,28 @@ onMounted(() => {
         </div>
         <div class="modal-body">
           <div class="form-group">
+            <label class="form-label">How many domains do you need email users for?</label>
+            <div class="cred-scope-toggle">
+              <label class="cred-scope-option">
+                <input type="radio" value="multiple" v-model="newDomainScope" />
+                <span>Multiple domains — send as any verified domain of this workspace</span>
+              </label>
+              <label class="cred-scope-option">
+                <input type="radio" value="single" v-model="newDomainScope" />
+                <span>Single domain — lock this credential to one domain</span>
+              </label>
+            </div>
+          </div>
+          <div v-if="newDomainScope === 'single'" class="form-group">
+            <label class="form-label">Domain *</label>
+            <select v-model="newDomainId" class="form-select">
+              <option :value="null" disabled>Select domain</option>
+              <option v-for="d in verifiedDomains" :key="d.id" :value="d.domain">{{ d.domain }}</option>
+            </select>
+            <p v-if="domainsLoading" class="form-hint">Loading domains…</p>
+            <p v-else-if="verifiedDomains.length === 0" class="form-error">No verified domains — add and verify a domain first</p>
+          </div>
+          <div class="form-group">
             <label class="form-label">Name</label>
             <input
               v-model="newCredentialName"
@@ -247,6 +356,18 @@ onMounted(() => {
               placeholder="e.g. Legacy App, Staging"
               @keyup.enter="createCredential"
             />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Username <span style="font-weight: 400; color: var(--text-muted)">(optional)</span></label>
+            <input
+              v-model="newUsername"
+              class="form-input"
+              placeholder="Auto-generated if left empty"
+            />
+            <p v-if="newUsernameInvalid" class="form-error">
+              Invalid username — 3–64 chars: lowercase letters, digits, dots, dashes, underscores; must start with a letter or digit.
+            </p>
+            <p v-else class="form-hint">3–64 chars: lowercase letters, digits, dots, dashes, underscores; must start with a letter or digit</p>
           </div>
           <div class="form-group">
             <label class="form-label">Allowed IPs <span style="font-weight: 400; color: var(--text-muted)">(optional)</span></label>
@@ -263,8 +384,51 @@ onMounted(() => {
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" @click="showCreateModal = false">Cancel</button>
-          <button class="btn btn-primary" :disabled="creating || !newCredentialName.trim()" @click="createCredential">
+          <button
+            class="btn btn-primary"
+            :disabled="creating || !newCredentialName.trim() || (newDomainScope === 'single' && !newDomainId)"
+            @click="createCredential"
+          >
             {{ creating ? 'Creating...' : 'Create' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Edit Credential Modal -->
+    <div v-if="showEditModal" class="modal-overlay" @mousedown="watchEditClickStart" @mouseup="confirmEditClickEnd">
+      <div class="modal" @mousedown.stop @mouseup.stop>
+        <div class="modal-header">
+          <h3>Edit SMTP Credential</h3>
+        </div>
+        <div class="modal-body">
+          <div class="form-group">
+            <label class="form-label">Name</label>
+            <input
+              v-model="editForm.name"
+              class="form-input"
+              @keyup.enter="updateCredential"
+            />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Username</label>
+            <input
+              v-model="editForm.username"
+              class="form-input"
+            />
+            <p v-if="editUsernameInvalid" class="form-error">
+              Invalid username — 3–64 chars: lowercase letters, digits, dots, dashes, underscores; must start with a letter or digit.
+            </p>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" @click="showEditModal = false">Cancel</button>
+          <button
+            class="btn btn-primary"
+            :disabled="saving || !editForm.name.trim() || !editForm.username.trim()"
+            @click="updateCredential"
+          >
+            {{ saving ? 'Updating...' : 'Update' }}
           </button>
         </div>
       </div>
@@ -337,5 +501,24 @@ td code {
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-sm);
   padding: 2px 6px;
+}
+/* Domain-scope radio: any verified domain vs locked to one domain. */
+.cred-scope-toggle {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.cred-scope-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.cred-scope-option input {
+  cursor: pointer;
 }
 </style>

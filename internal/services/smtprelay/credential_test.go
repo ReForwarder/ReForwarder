@@ -20,10 +20,15 @@
 package smtprelay
 
 import (
+	"encoding/hex"
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/goposta/posta/internal/models"
+	"github.com/goposta/posta/internal/storage"
+	"github.com/goposta/posta/internal/storage/repositories"
 )
 
 // New credentials must carry salted bcrypt digests: two hashes of the same
@@ -124,4 +129,226 @@ func mustHash(t *testing.T, password string) string {
 		t.Fatalf("hashPassword() error = %v", err)
 	}
 	return h
+}
+
+// ---------- RF-F033: custom usernames + per-credential domain scope ----------
+
+// newCredentialService builds a CredentialService over a temp SQLite dev-tier
+// database (storage.ConnectSQLite + AutoMigrate of the credential model — the
+// same AutoMigrate path migration.Run uses, including the uniqueIndex on
+// username).
+func newCredentialService(t *testing.T) *CredentialService {
+	t.Helper()
+	db, err := storage.ConnectSQLite(filepath.Join(t.TempDir(), "creds.db"))
+	if err != nil {
+		t.Fatalf("connect sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&models.SMTPCredential{}); err != nil {
+		t.Fatalf("migrate smtp_credentials: %v", err)
+	}
+	return NewCredentialService(repositories.NewSMTPCredentialRepository(db))
+}
+
+// A custom username is trimmed and lowercased before it is stored, both on
+// the returned value and on the persisted credential.
+func TestGenerateCredentialCustomUsernameNormalized(t *testing.T) {
+	svc := newCredentialService(t)
+	username, password, cred, err := svc.GenerateCredentialWithOpts(7, 3, "CI", nil, "  MyApp.User  ", "", "")
+	if err != nil {
+		t.Fatalf("GenerateCredentialWithOpts() error = %v", err)
+	}
+	if username != "myapp.user" {
+		t.Errorf("returned username = %q, want %q", username, "myapp.user")
+	}
+	if cred.Username != "myapp.user" {
+		t.Errorf("stored username = %q, want %q", cred.Username, "myapp.user")
+	}
+	if password == "" {
+		t.Error("generated password is empty")
+	}
+}
+
+// Custom usernames outside the pinned shape (3-64 chars of [a-z0-9._-],
+// starting with a letter or digit) are refused with ErrInvalidUsername.
+func TestGenerateCredentialCustomUsernameInvalid(t *testing.T) {
+	svc := newCredentialService(t)
+	for _, name := range []string{
+		"ab",                    // too short
+		"has space",             // space not allowed
+		"-leadingdash",          // must start with a letter or digit
+		"Bad!Name",              // punctuation outside [._-]
+		"ünicode",               // non-ASCII
+		strings.Repeat("a", 65), // too long (65 > 64)
+	} {
+		_, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, name, "", "")
+		if !errors.Is(err, ErrInvalidUsername) {
+			t.Errorf("GenerateCredentialWithOpts(username=%q) error = %v, want ErrInvalidUsername", name, err)
+		}
+	}
+}
+
+// A duplicate custom username (after normalization) is refused with
+// ErrUsernameTaken, even from a different user.
+func TestGenerateCredentialCustomUsernameTaken(t *testing.T) {
+	svc := newCredentialService(t)
+	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "first", nil, "taken.user", "", ""); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	_, _, _, err := svc.GenerateCredentialWithOpts(8, 3, "second", nil, "Taken.User", "", "")
+	if !errors.Is(err, ErrUsernameTaken) {
+		t.Fatalf("duplicate username error = %v, want ErrUsernameTaken", err)
+	}
+}
+
+// The auto-generation path is unchanged: "smtp_" + 16 lowercase hex chars
+// (8 random bytes).
+func TestGenerateCredentialAutoUsernameUnchanged(t *testing.T) {
+	svc := newCredentialService(t)
+	for i := 0; i < 3; i++ {
+		username, password, cred, err := svc.GenerateCredential(7, 3, "auto", nil)
+		if err != nil {
+			t.Fatalf("GenerateCredential() error = %v", err)
+		}
+		if !strings.HasPrefix(username, SMTPUsernamePrefix) {
+			t.Errorf("username = %q, want the %q prefix", username, SMTPUsernamePrefix)
+		}
+		hexPart := strings.TrimPrefix(username, SMTPUsernamePrefix)
+		if len(hexPart) != 16 {
+			t.Errorf("username = %q, want %q + 16 hex chars (8 bytes)", username, SMTPUsernamePrefix)
+		}
+		if _, err := hex.DecodeString(hexPart); err != nil {
+			t.Errorf("username suffix %q is not hex: %v", hexPart, err)
+		}
+		if strings.ToLower(hexPart) != hexPart {
+			t.Errorf("username suffix %q is not lowercase hex", hexPart)
+		}
+		if cred.Username != username || password == "" {
+			t.Errorf("GenerateCredential() = (%q, %q, %+v)", username, password, cred)
+		}
+	}
+}
+
+// Domain-scope validation at create: an unknown scope is refused, single
+// requires a domain, multiple forces the domain empty (and empty scope
+// defaults to multiple), and single stores the normalized domain.
+func TestGenerateCredentialDomainScope(t *testing.T) {
+	svc := newCredentialService(t)
+
+	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, "", "both", ""); !errors.Is(err, ErrInvalidDomainScope) {
+		t.Fatalf("bad scope error = %v, want ErrInvalidDomainScope", err)
+	}
+	if _, _, _, err := svc.GenerateCredentialWithOpts(7, 3, "n", nil, "", "single", "   "); !errors.Is(err, ErrDomainRequired) {
+		t.Fatalf("single-without-domain error = %v, want ErrDomainRequired", err)
+	}
+
+	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "multi", nil, "", DomainScopeMultiple, "Example.COM")
+	if err != nil {
+		t.Fatalf("multiple-scope create: %v", err)
+	}
+	if cred.DomainScope != DomainScopeMultiple || cred.Domain != "" {
+		t.Errorf("multiple scope = (%q, %q), want (%q, \"\")", cred.DomainScope, cred.Domain, DomainScopeMultiple)
+	}
+
+	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "default", nil, "", "", "")
+	if err != nil {
+		t.Fatalf("empty-scope create: %v", err)
+	}
+	if cred.DomainScope != DomainScopeMultiple || cred.Domain != "" {
+		t.Errorf("empty scope = (%q, %q), want (%q, \"\")", cred.DomainScope, cred.Domain, DomainScopeMultiple)
+	}
+
+	_, _, cred, err = svc.GenerateCredentialWithOpts(7, 3, "single", nil, "", DomainScopeSingle, " Example.COM ")
+	if err != nil {
+		t.Fatalf("single-scope create: %v", err)
+	}
+	if cred.DomainScope != DomainScopeSingle || cred.Domain != "example.com" {
+		t.Errorf("single scope = (%q, %q), want (%q, %q)", cred.DomainScope, cred.Domain, DomainScopeSingle, "example.com")
+	}
+}
+
+// UpdateIdentity: renames + re-usernames a credential and persists the
+// change; duplicates on other credentials are refused while keeping one's own
+// username is allowed; revoked credentials refuse edits.
+func TestUpdateIdentity(t *testing.T) {
+	svc := newCredentialService(t)
+	_, _, cred, err := svc.GenerateCredentialWithOpts(7, 3, "Old Name", nil, "old.user", "", "")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	_, _, other, err := svc.GenerateCredentialWithOpts(7, 3, "Other", nil, "other.user", "", "")
+	if err != nil {
+		t.Fatalf("create other: %v", err)
+	}
+
+	// Success: name and username are normalized, updated in memory and
+	// persisted.
+	if err := svc.UpdateIdentity(cred, "  New Name  ", "New.User"); err != nil {
+		t.Fatalf("UpdateIdentity() error = %v", err)
+	}
+	if cred.Name != "New Name" || cred.Username != "new.user" {
+		t.Fatalf("in-memory identity = (%q, %q), want (%q, %q)", cred.Name, cred.Username, "New Name", "new.user")
+	}
+	stored, ferr := svc.repo.FindByID(cred.ID)
+	if ferr != nil {
+		t.Fatalf("reload: %v", ferr)
+	}
+	if stored.Name != "New Name" || stored.Username != "new.user" {
+		t.Fatalf("persisted identity = (%q, %q), want (%q, %q)", stored.Name, stored.Username, "New Name", "new.user")
+	}
+
+	// Taking another credential's username is refused.
+	if err := svc.UpdateIdentity(other, "Other", "new.user"); !errors.Is(err, ErrUsernameTaken) {
+		t.Fatalf("cross-credential duplicate error = %v, want ErrUsernameTaken", err)
+	}
+
+	// Keeping one's own username (duplicate-excluding-self) is allowed.
+	if err := svc.UpdateIdentity(cred, "Renamed", "new.user"); err != nil {
+		t.Fatalf("identity-preserving update error = %v, want nil", err)
+	}
+
+	// Re-casing one's own username normalizes to self → allowed.
+	if err := svc.UpdateIdentity(cred, "Renamed", "NEW.USER"); err != nil {
+		t.Fatalf("own-username re-case error = %v, want nil", err)
+	}
+
+	// Validation refusals: empty name, malformed username.
+	if err := svc.UpdateIdentity(other, "   ", "other.user"); !errors.Is(err, ErrInvalidName) {
+		t.Fatalf("empty-name error = %v, want ErrInvalidName", err)
+	}
+	if err := svc.UpdateIdentity(other, "Other", "ab"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("short-username error = %v, want ErrInvalidUsername", err)
+	}
+
+	// Revoked credentials refuse edits.
+	if err := svc.repo.Revoke(cred.ID); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	revoked, ferr := svc.repo.FindByID(cred.ID)
+	if ferr != nil {
+		t.Fatalf("reload revoked: %v", ferr)
+	}
+	if err := svc.UpdateIdentity(revoked, "X", "renamed.user"); !errors.Is(err, ErrCredentialRevoked) {
+		t.Fatalf("revoked error = %v, want ErrCredentialRevoked", err)
+	}
+	if revoked.Name == "X" {
+		t.Error("revoked credential was modified")
+	}
+}
+
+// isDuplicateKeyError recognizes the unique-constraint wordings of both
+// supported stores (Postgres production, SQLite dev tier) and gorm's
+// translated sentinel.
+func TestIsDuplicateKeyError(t *testing.T) {
+	if !isDuplicateKeyError(errors.New(`ERROR: duplicate key value violates unique constraint "smtp_credentials_username_key" (SQLSTATE 23505)`)) {
+		t.Error("postgres wording not recognized")
+	}
+	if !isDuplicateKeyError(errors.New("UNIQUE constraint failed: smtp_credentials.username")) {
+		t.Error("sqlite wording not recognized")
+	}
+	if isDuplicateKeyError(errors.New("boom")) {
+		t.Error("unrelated error misclassified as duplicate key")
+	}
+	if isDuplicateKeyError(nil) {
+		t.Error("nil misclassified as duplicate key")
+	}
 }

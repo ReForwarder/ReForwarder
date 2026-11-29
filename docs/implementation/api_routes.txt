@@ -472,6 +472,7 @@ PUT    /api/v1/workspaces/current/messages/{id}/assign
 PUT    /api/v1/workspaces/current/messages/{id}/state
 PUT    /api/v1/workspaces/current/segments/{id}
 PUT    /api/v1/workspaces/current/settings
+PUT    /api/v1/workspaces/current/smtp-credentials/{id}
 PUT    /api/v1/workspaces/current/smtp-servers/{id}
 PUT    /api/v1/workspaces/current/sso
 PUT    /api/v1/workspaces/current/stylesheets/{id}

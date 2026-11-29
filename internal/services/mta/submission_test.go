@@ -35,6 +35,7 @@ import (
 	gosmtp "github.com/emersion/go-smtp"
 	"github.com/goposta/posta/internal/models"
 	"github.com/goposta/posta/internal/services/email"
+	"github.com/goposta/posta/internal/services/smtprelay"
 )
 
 // ---------- fakes for the submission backend collaborators ----------
@@ -111,7 +112,12 @@ func (f *fakeSink) last() recordedSubmit {
 }
 
 // newSubmissionFixture starts an in-process MSA over the fakes and returns
-// its address plus the shared collaborators.
+// its address plus the shared collaborators. smtp_alice carries the
+// unrestricted (multiple) scope; smtp_locked is single-scoped to
+// verified.example; smtp_unscoped is single-scoped with an EMPTY domain (the
+// fail-closed posture). Both verified.example and other-verified.example are
+// tenant-verified, so the per-credential scope gate is distinguishable from
+// the tenant-verification gate.
 func newSubmissionFixture(t *testing.T) (string, *fakeVerifier, *fakeDomains, *fakeSink) {
 	t.Helper()
 	verifier := &fakeVerifier{creds: map[string]fakeCred{
@@ -120,8 +126,23 @@ func newSubmissionFixture(t *testing.T) (string, *fakeVerifier, *fakeDomains, *f
 			cred:       &models.SMTPCredential{ID: 1, UserID: 7, WorkspaceID: 3, Username: "smtp_alice"},
 			ownerEmail: "alice@example.org",
 		},
+		"smtp_locked": {
+			password: "locked-horse",
+			cred: &models.SMTPCredential{ID: 2, UserID: 7, WorkspaceID: 3, Username: "smtp_locked",
+				DomainScope: smtprelay.DomainScopeSingle, Domain: "verified.example"},
+			ownerEmail: "alice@example.org",
+		},
+		"smtp_unscoped": {
+			password: "unscoped-horse",
+			cred: &models.SMTPCredential{ID: 3, UserID: 7, WorkspaceID: 3, Username: "smtp_unscoped",
+				DomainScope: smtprelay.DomainScopeSingle, Domain: ""},
+			ownerEmail: "alice@example.org",
+		},
 	}}
-	domains := &fakeDomains{verified: map[string]bool{"verified.example": true}}
+	domains := &fakeDomains{verified: map[string]bool{
+		"verified.example":       true,
+		"other-verified.example": true,
+	}}
 	sink := &fakeSink{}
 
 	backend, err := NewSubmissionBackend(verifier, domains, sink, 1024*1024)
@@ -143,8 +164,26 @@ func newSubmissionFixture(t *testing.T) (string, *fakeVerifier, *fakeDomains, *f
 	return ln.Addr().String(), verifier, domains, sink
 }
 
-// submissionClient dials the MSA and optionally authenticates.
+// submissionClient dials the MSA and optionally authenticates as smtp_alice.
 func submissionClient(t *testing.T, addr string, auth bool) *gosmtp.Client {
+	t.Helper()
+	if auth {
+		return submissionClientAs(t, addr, "smtp_alice", "correct-horse")
+	}
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial MSA: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	cl := gosmtp.NewClient(conn)
+	if err := cl.Hello("client.example.org"); err != nil {
+		t.Fatalf("EHLO: %v", err)
+	}
+	return cl
+}
+
+// submissionClientAs dials the MSA and authenticates as the given credential.
+func submissionClientAs(t *testing.T, addr, username, password string) *gosmtp.Client {
 	t.Helper()
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -155,10 +194,8 @@ func submissionClient(t *testing.T, addr string, auth bool) *gosmtp.Client {
 	if err := cl.Hello("client.example.org"); err != nil {
 		t.Fatalf("EHLO: %v", err)
 	}
-	if auth {
-		if err := cl.Auth(sasl.NewPlainClient("", "smtp_alice", "correct-horse")); err != nil {
-			t.Fatalf("AUTH: %v", err)
-		}
+	if err := cl.Auth(sasl.NewPlainClient("", username, password)); err != nil {
+		t.Fatalf("AUTH: %v", err)
 	}
 	return cl
 }
@@ -538,5 +575,103 @@ func TestSubmissionPlainMailRecordsNoRequirement(t *testing.T) {
 	}
 	if sub := sink.last(); sub.requireTLS {
 		t.Fatal("pipeline request RequireTLS = true, want false (no parameter carried)")
+	}
+}
+
+// ---------- RF-F033: per-credential domain scope on the MSA ----------
+
+// A single-scope credential may send from its scoped domain: MAIL FROM on the
+// locked domain passes both the tenant-verification gate and the
+// per-credential gate, and the message lands in the pipeline.
+func TestSubmissionSingleScopeAcceptsMatchingSender(t *testing.T) {
+	addr, _, _, sink := newSubmissionFixture(t)
+	cl := submissionClientAs(t, addr, "smtp_locked", "locked-horse")
+
+	if err := cl.Mail("hello@verified.example", nil); err != nil {
+		t.Fatalf("MAIL FROM within scope: %v", err)
+	}
+	if err := cl.Rcpt("dest@example.net", nil); err != nil {
+		t.Fatalf("RCPT TO: %v", err)
+	}
+	w, err := cl.Data()
+	if err != nil {
+		t.Fatalf("DATA: %v", err)
+	}
+	if _, err := io.WriteString(w, "Subject: scoped\r\n\r\nbody\r\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("end of DATA: %v", err)
+	}
+	_ = cl.Quit()
+
+	if sink.count() != 1 {
+		t.Fatalf("sink submissions = %d, want 1", sink.count())
+	}
+}
+
+// A single-scope credential refuses a sender domain that is tenant-verified
+// but outside its scope with 550 5.7.1 — the per-credential gate fires after
+// (and independently of) the tenant-verification gate.
+func TestSubmissionSingleScopeRefusesOtherVerifiedDomain(t *testing.T) {
+	addr, _, _, sink := newSubmissionFixture(t)
+	cl := submissionClientAs(t, addr, "smtp_locked", "locked-horse")
+
+	err := cl.Mail("hello@other-verified.example", nil)
+	if code := smtpCode(t, err); code != 550 {
+		t.Fatalf("out-of-scope sender domain code = %d (%v), want 550", code, err)
+	}
+	var se *gosmtp.SMTPError
+	if !errors.As(err, &se) || se.Message != "sender domain not allowed for this credential" {
+		t.Fatalf("error message = %v, want the per-credential refusal (not the tenant-verification one)", err)
+	}
+	if sink.count() != 0 {
+		t.Fatalf("sink submissions = %d, want 0", sink.count())
+	}
+}
+
+// Fail closed: a single-scope credential with an empty scoped Domain refuses
+// every sender domain, verified or not.
+func TestSubmissionSingleScopeFailsClosedOnEmptyDomain(t *testing.T) {
+	addr, _, _, sink := newSubmissionFixture(t)
+	cl := submissionClientAs(t, addr, "smtp_unscoped", "unscoped-horse")
+
+	err := cl.Mail("hello@verified.example", nil)
+	if code := smtpCode(t, err); code != 550 {
+		t.Fatalf("empty-scoped-domain sender code = %d (%v), want 550", code, err)
+	}
+	if sink.count() != 0 {
+		t.Fatalf("sink submissions = %d, want 0", sink.count())
+	}
+}
+
+// The unrestricted (multiple) scope is unchanged: smtp_alice may still send
+// from any tenant-verified domain.
+func TestSubmissionMultipleScopeUnaffected(t *testing.T) {
+	addr, _, _, sink := newSubmissionFixture(t)
+	cl := submissionClient(t, addr, true)
+
+	for _, from := range []string{"hello@verified.example", "hello@other-verified.example"} {
+		if err := cl.Mail(from, nil); err != nil {
+			t.Fatalf("multiple-scope MAIL FROM %q: %v", from, err)
+		}
+		if err := cl.Rcpt("dest@example.net", nil); err != nil {
+			t.Fatalf("multiple-scope RCPT TO after %q: %v", from, err)
+		}
+		w, err := cl.Data()
+		if err != nil {
+			t.Fatalf("multiple-scope DATA after %q: %v", from, err)
+		}
+		if _, err := io.WriteString(w, "Subject: multi\r\n\r\nbody\r\n"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("end of DATA: %v", err)
+		}
+	}
+	_ = cl.Quit()
+
+	if sink.count() != 2 {
+		t.Fatalf("sink submissions = %d, want 2 (both verified domains accepted)", sink.count())
 	}
 }
