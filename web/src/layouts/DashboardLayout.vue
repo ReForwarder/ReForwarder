@@ -758,8 +758,10 @@ function getIcon(name: string): string {
       <footer class="main-footer">
         <div class="footer-left">
           <span>&copy; {{ new Date().getFullYear() }} Jonas Kaninda</span>
-          <span v-if="appInfo" class="footer-version" :title="appInfo.commit_id ? `Commit: ${appInfo.commit_id}` : ''">
-            v{{ appInfo.version }}<template v-if="appInfo.commit_id"> ({{ appInfo.commit_id.slice(0, 7) }})</template>
+          <span v-if="appInfo" class="footer-version"
+            :title="appInfo.commit_id && appInfo.commit_id !== 'unknown' ? `Commit: ${appInfo.commit_id}` : ''">
+            v{{ appInfo.version }}<template v-if="appInfo.commit_id && appInfo.commit_id !== 'unknown'">
+              ({{ appInfo.commit_id.slice(0, 7) }})</template>
           </span>
         </div>
         <div class="footer-right">
@@ -769,7 +771,7 @@ function getIcon(name: string): string {
                 d="M8 1C4.13 1 1 4.13 1 8a7 7 0 004.79 6.65c.35.06.48-.15.48-.34 0-.17-.01-.71-.01-1.29-1.76.33-2.2-.43-2.34-.82-.08-.2-.42-.82-.71-.99-.24-.13-.59-.46-.01-.47.55-.01.94.51 1.07.71.63 1.05 1.63.76 2.03.57.06-.45.24-.76.44-.93-1.55-.17-3.18-.78-3.18-3.46 0-.76.27-1.39.71-1.88-.07-.17-.31-.89.07-1.85 0 0 .58-.19 1.9.71a6.5 6.5 0 013.46 0c1.32-.9 1.9-.71 1.9-.71.38.96.14 1.68.07 1.85.44.49.71 1.11.71 1.88 0 2.69-1.64 3.29-3.19 3.46.25.22.47.64.47 1.29 0 .93-.01 1.68-.01 1.91 0 .19.13.41.48.34A7 7 0 0015 8c0-3.87-3.13-7-7-7z"
                 fill="currentColor" />
             </svg>
-            GitHub
+            ReForwarder/ReForwarder
           </a>
         </div>
       </footer>

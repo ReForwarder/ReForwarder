@@ -3,6 +3,12 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      # Build identity shown in the dashboard footer (/info → version + commit).
+      # Deployers export VERSION/COMMIT from git before `docker compose build`;
+      # the defaults match the Dockerfile ARG defaults.
+      args:
+        VERSION: ${VERSION:-dev}
+        COMMIT: ${COMMIT:-unknown}
     ports:
       - "9000:9000"
       # Mail listeners — uncomment together with the matching env block above.

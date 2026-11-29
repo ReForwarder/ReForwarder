@@ -41,7 +41,7 @@ func TestPermanentRejection(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"550 at RCPT TO", smtpErr("RCPT TO", "dev-6@jkaninda.dev", 550), true},
+		{"550 at RCPT TO", smtpErr("RCPT TO", "dev-6@reforwarder.dev", 550), true},
 		{"554 at RCPT TO", smtpErr("RCPT TO", "x@example.com", 554), true},
 		{"450 transient at RCPT TO", smtpErr("RCPT TO", "x@example.com", 450), false},
 		{"550 at MAIL FROM (sender-side)", smtpErr("MAIL FROM", "", 550), false},
@@ -67,12 +67,12 @@ func TestPermanentRejection(t *testing.T) {
 }
 
 func TestPermanentRejectionExposesRecipient(t *testing.T) {
-	se, ok := permanentRejection(fmt.Errorf("SMTP send failed: %w", smtpErr("RCPT TO", "dev-6@jkaninda.dev", 550)))
+	se, ok := permanentRejection(fmt.Errorf("SMTP send failed: %w", smtpErr("RCPT TO", "dev-6@reforwarder.dev", 550)))
 	if !ok {
 		t.Fatal("expected permanent rejection")
 	}
-	if se.Recipient != "dev-6@jkaninda.dev" {
-		t.Fatalf("recipient = %q, want dev-6@jkaninda.dev", se.Recipient)
+	if se.Recipient != "dev-6@reforwarder.dev" {
+		t.Fatalf("recipient = %q, want dev-6@reforwarder.dev", se.Recipient)
 	}
 	if se.Code != 550 {
 		t.Fatalf("code = %d, want 550", se.Code)

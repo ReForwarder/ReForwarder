@@ -1280,8 +1280,8 @@ func (c *Config) Initialize(app *okapi.Okapi) error {
 			},
 			Contact: okapi.Contact{
 				Name:  "Support",
-				URL:   "https://goposta.dev/",
-				Email: "jonas@goposta.dev",
+				URL:   "https://github.com/ReForwarder/ReForwarder",
+				Email: "reforwarder.dev@gmail.com",
 			},
 			Servers:         apiServers,
 			SecuritySchemes: c.securitySchemes,

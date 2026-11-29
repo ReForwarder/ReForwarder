@@ -152,3 +152,47 @@ describe('DashboardLayout feature-flag navigation', () => {
     expect(text).toContain('Emails')
   })
 })
+
+describe('DashboardLayout footer', () => {
+  it('links the repository by name and shows the build commit from /info', async () => {
+    const wrapper = await mountLayout({ messages_enabled: true, inbound_enabled: true, relay_enabled: true, metrics_enabled: true })
+
+    const link = wrapper.find('.footer-link')
+    expect(link.attributes('href')).toBe('https://github.com/ReForwarder/ReForwarder')
+    expect(link.text()).toContain('ReForwarder/ReForwarder')
+
+    const version = wrapper.find('.footer-version')
+    expect(version.text()).toContain('v1.0.0')
+    expect(version.text()).toContain('(abc1234)')
+    expect(version.attributes('title')).toBe('Commit: abc1234')
+  })
+
+  it('never renders the Docker-default "unknown" commit as a hash', async () => {
+    infoGet.mockResolvedValue({
+      data: { success: true, data: { name: 'Posta', version: 'dev', commit_id: 'unknown', openapi_docs: true, features: {} } },
+    })
+    const wrapper = mount(DashboardLayout, {
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, RouterView: true } },
+    })
+    await flushPromises()
+
+    const version = wrapper.find('.footer-version')
+    expect(version.text()).toContain('vdev')
+    expect(version.text()).not.toContain('(')
+    expect(version.attributes('title')).toBe('')
+  })
+
+  it('hides the commit segment when /info carries no commit_id at all', async () => {
+    infoGet.mockResolvedValue({
+      data: { success: true, data: { name: 'Posta', version: 'v1.2.3', commit_id: '', openapi_docs: true, features: {} } },
+    })
+    const wrapper = mount(DashboardLayout, {
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, RouterView: true } },
+    })
+    await flushPromises()
+
+    const version = wrapper.find('.footer-version')
+    expect(version.text()).toContain('v1.2.3')
+    expect(version.text()).not.toContain('(')
+  })
+})

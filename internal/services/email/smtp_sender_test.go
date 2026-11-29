@@ -36,7 +36,7 @@ func TestSmtpReply(t *testing.T) {
 	// A *textproto.Error wrapped the way the net/smtp client surfaces a 550.
 	rcptErr := fmt.Errorf("SMTP RCPT TO failed: %w", &textproto.Error{
 		Code: 550,
-		Msg:  "5.1.1 <dev-6@jkaninda.dev>: Recipient address rejected: User unknown",
+		Msg:  "5.1.1 <dev-6@reforwarder.dev>: Recipient address rejected: User unknown",
 	})
 	code, msg := smtpReply(rcptErr)
 	if code != 550 {
